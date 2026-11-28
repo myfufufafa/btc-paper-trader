@@ -1,0 +1,22 @@
+"""BTC paper trader — breakout + dip-buy strategy, paper money only.
+
+No real money, no exchange account, no API keys. The strategy runs on
+public price data; every trade is simulated in a paper account.
+"""
+
+from .backtest import backtest
+from .paper import PaperAccount
+from .prices import fetch_daily_ohlc, fetch_price_checked
+from .risk import qty_for_risk
+from .strategy import PlanStrategy
+
+__all__ = [
+    "PlanStrategy",
+    "PaperAccount",
+    "qty_for_risk",
+    "backtest",
+    "fetch_daily_ohlc",
+    "fetch_price_checked",
+]
+
+__version__ = "0.1.0"

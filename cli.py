@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""CLI for btc-paper-trader.
+
+    python cli.py backtest --csv data/btc_daily.csv
+    python cli.py backtest --fetch --days 180
+    python cli.py quote
+    python cli.py simulate --price 60000 --close 61214
+    python cli.py self-test
+
+Paper money only. No exchange account, no API keys, no real orders.
+"""
+
+import argparse
+import csv
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from btc_paper_trader.backtest import backtest
+from btc_paper_trader.paper import PaperAccount
+from btc_paper_trader.prices import fetch_daily_ohlc, fetch_price_checked
+from btc_paper_trader.risk import qty_for_risk
+from btc_paper_trader.strategy import PlanStrategy
+
+DEFAULT_PLAN = {
+    "plan_a_breakout": 62550.0, "plan_a_sl": 58000.0,
+    "plan_a_tp1": 68000.0, "plan_a_tp2": 72500.0,
+    "plan_b_zone_low": 57700.0, "plan_b_zone_high": 58000.0,
+    "plan_b_sl": 55500.0, "plan_b_tp1": 62550.0, "plan_b_tp2": 65000.0,
+    "plan_b_cancel_close_below": 57740.0,
+}
+
+
+def load_plan(path):
+    with open(path) as f:
+        plan = json.load(f)
+    return plan
+
+
+def load_csv(path):
+    bars = []
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            bars.append({
+                "date": row["date"],
+                "open": float(row["open"]), "high": float(row["high"]),
+                "low": float(row["low"]), "close": float(row["close"]),
+            })
+    return bars
+
+
+def cmd_backtest(args):
+    plan = load_plan(args.plan) if args.plan else DEFAULT_PLAN
+    if args.fetch:
+        bars = fetch_daily_ohlc(limit=args.days)
+        print(f"fetched {len(bars)} daily bars from Kraken "
+              f"({bars[0]['date']} .. {bars[-1]['date']})")
+    else:
+        bars = load_csv(args.csv)
+        print(f"loaded {len(bars)} bars from {args.csv}")
+    result = backtest(bars, plan, starting_balance=args.balance,
+                      risk_usd=args.risk, max_notional_usd=args.max_notional,
+                      fee_bps=args.fee_bps)
+    print(f"period:          {bars[0]['date']} .. {bars[-1]['date']}")
+    print(f"final equity:    ${result['final_equity']:,.2f} "
+          f"(start ${args.balance:,.2f})")
+    print(f"total return:    {result['total_return_pct']:+.2f}%")
+    print(f"round trips:     {result['trades']} "
+          f"({result['wins']} wins, {result['win_rate_pct']}% win rate)")
+    print(f"max drawdown:    {result['max_drawdown_pct']:.2f}%")
+    print(f"round-trip PnL:  {[f'{p:+.2f}' for p in result['round_trip_pnl']]}")
+    return 0
+
+
+def cmd_quote(args):
+    price = fetch_price_checked()
+    print(f"BTC/USD (Kraken): ${price:,.2f}")
+    return 0
+
+
+def cmd_simulate(args):
+    plan = load_plan(args.plan) if args.plan else DEFAULT_PLAN
+    strat = PlanStrategy(plan)
+    acct = PaperAccount(args.balance)
+    price = args.price if args.price is not None else fetch_price_checked()
+    sig = strat.evaluate(price, args.close)
+    print(f"price ${price:,.2f} | last daily close "
+          f"${args.close:,.2f}" if args.close else f"price ${price:,.2f}")
+    print(f"signal: {sig['action']}")
+    if sig["action"].startswith("ENTER"):
+        qty = qty_for_risk(price, sig["sl"], args.risk, args.max_notional)
+        print(f"paper buy {qty} BTC @ ${price:,.2f} "
+              f"(SL ${sig['sl']:,.0f}, TP1 ${sig['tp1']:,.0f}, TP2 ${sig['tp2']:,.0f})")
+        if qty > 0:
+            acct.buy(qty, price)
+            print(f"paper equity: ${acct.equity(price):,.2f}")
+    return 0
+
+
+def cmd_self_test(args):
+    import unittest
+    loader = unittest.TestLoader()
+    suite = loader.discover("tests", pattern="test_*.py")
+    runner = unittest.TextTestRunner(verbosity=1)
+    result = runner.run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="btc-paper-trader")
+    ap.add_argument("--plan", default=None, help="plan JSON file")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("backtest", help="backtest the plan over daily bars")
+    p.add_argument("--csv", default="data/btc_daily.csv")
+    p.add_argument("--fetch", action="store_true",
+                   help="fetch daily bars from Kraken instead of CSV")
+    p.add_argument("--days", type=int, default=180)
+    p.add_argument("--balance", type=float, default=1000.0)
+    p.add_argument("--risk", type=float, default=50.0)
+    p.add_argument("--max-notional", type=float, default=500.0)
+    p.add_argument("--fee-bps", type=float, default=0.0)
+    p.set_defaults(func=cmd_backtest)
+
+    p = sub.add_parser("quote", help="print the live BTC/USD price")
+    p.set_defaults(func=cmd_quote)
+
+    p = sub.add_parser("simulate", help="evaluate one price tick (paper)")
+    p.add_argument("--price", type=float, default=None,
+                   help="price to evaluate (default: fetch live)")
+    p.add_argument("--close", type=float, default=None,
+                   help="last daily close")
+    p.add_argument("--balance", type=float, default=1000.0)
+    p.add_argument("--risk", type=float, default=50.0)
+    p.add_argument("--max-notional", type=float, default=500.0)
+    p.set_defaults(func=cmd_simulate)
+
+    p = sub.add_parser("self-test", help="run the offline unit tests")
+    p.set_defaults(func=cmd_self_test)
+
+    args = ap.parse_args()
+    sys.exit(args.func(args))
+
+
+if __name__ == "__main__":
+    main()
