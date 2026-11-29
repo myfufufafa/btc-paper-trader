@@ -106,6 +106,61 @@ class TestBacktest(unittest.TestCase):
         res = backtest(bars, PLAN)
         self.assertEqual(len(res["equity_curve"]), 5)
 
+    def test_trend_filter_blocks_plan_a_below_ma(self):
+        # Steadily falling closes, every one above the breakout level:
+        # without a filter Plan A fires; with MA-3 it never does.
+        bars = [
+            bar("2026-11-01", 70000, 70500, 69500, 70000),
+            bar("2026-11-02", 69000, 69500, 68500, 69000),
+            bar("2026-11-03", 68000, 68500, 67500, 68000),
+            bar("2026-11-04", 66000, 66500, 65500, 66000),
+            bar("2026-11-05", 66000, 66500, 65500, 66000),
+        ]
+        res = backtest(bars, PLAN, trend_ma_window=3)
+        self.assertEqual(res["trades"], 0)
+        self.assertEqual(res["plan_a_blocked_by_trend"], 4)
+        res_nofilter = backtest(bars, PLAN)
+        # No filter: TP1 at bar 3, breakeven SL at bar 4, re-entry at bar 5.
+        self.assertEqual(res_nofilter["trades"], 2)
+        self.assertEqual(res_nofilter["plan_a_blocked_by_trend"], 0)
+        self.assertIsNone(res_nofilter["trend_ma_window"])
+
+    def test_trend_filter_allows_plan_a_above_ma(self):
+        bars = [
+            bar("2026-11-01", 60000, 60500, 59500, 60000),
+            bar("2026-11-02", 61000, 61500, 60500, 61000),
+            bar("2026-11-03", 62000, 62500, 61500, 62000),
+            bar("2026-11-04", 63000, 63500, 62500, 63000),  # close > breakout
+            bar("2026-11-05", 64000, 64500, 63500, 64000),  # enter @ close
+            bar("2026-11-06", 68000, 68500, 67500, 68000),  # TP1 hit
+            bar("2026-11-07", 72500, 73000, 72000, 72500),  # TP2 hit
+        ]
+        res = backtest(bars, PLAN, trend_ma_window=3)
+        self.assertEqual(res["trades"], 1)
+        self.assertEqual(res["wins"], 1)
+        self.assertEqual(res["plan_a_blocked_by_trend"], 0)
+
+    def test_trend_filter_never_blocks_plan_b(self):
+        # Dip-buy is counter-trend by design: the MA gate must not stop it,
+        # even during warm-up (fewer than N prior closes).
+        bars = [
+            bar("2026-11-01", 60000, 61000, 59500, 60000),
+            bar("2026-11-02", 60000, 60500, 57800, 59000),  # low in dip zone
+            bar("2026-11-03", 59000, 63000, 58500, 62500),  # TP1 hit
+            bar("2026-11-04", 62500, 65500, 62000, 65000),  # TP2 hit
+        ]
+        res = backtest(bars, PLAN, trend_ma_window=3)
+        self.assertEqual(res["trades"], 1)
+        self.assertEqual(res["wins"], 1)
+        self.assertEqual(res["plan_a_blocked_by_trend"], 0)
+
+    def test_invalid_trend_window_rejected(self):
+        bars = [bar("2026-11-01", 60000, 61000, 59500, 60000),
+                bar("2026-11-02", 60000, 61000, 59500, 60000)]
+        for bad in (0, 1, -5, "50", 2.5, True):
+            with self.assertRaises(ValueError, msg=f"window={bad!r}"):
+                backtest(bars, PLAN, trend_ma_window=bad)
+
 
 if __name__ == "__main__":
     unittest.main()

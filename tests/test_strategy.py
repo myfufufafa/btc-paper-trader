@@ -44,6 +44,19 @@ class TestPlanA(unittest.TestCase):
         st.evaluate(72500, 63000)  # TP2
         self.assertEqual(st.evaluate(64000, 64000)["action"], "ENTER_A")
 
+    def test_trend_gate_blocks_plan_a_only(self):
+        st = PlanStrategy(PLAN)
+        # Same setup, trend filter off: breakout is blocked...
+        self.assertEqual(st.evaluate(63000, 63000, trend_ok=False)["action"],
+                         "WAIT")
+        # ...but the dip-buy still fires.
+        self.assertEqual(st.evaluate(58000, 60000, trend_ok=False)["action"],
+                         "ENTER_B")
+        # And with the filter on, Plan A fires as before.
+        st2 = PlanStrategy(PLAN)
+        self.assertEqual(st2.evaluate(63000, 63000, trend_ok=True)["action"],
+                         "ENTER_A")
+
     def test_sl_hit(self):
         st = PlanStrategy(PLAN)
         st.evaluate(63000, 63000)

@@ -11,6 +11,12 @@ Method (documented, so the result is reproducible and its limits are clear):
   performance.
 - Entries use the bar's close (the price at which the signal is known).
 - No fees are charged by default; pass ``fee_bps`` to model them.
+- Optional trend filter: pass ``trend_ma_window=N`` to allow Plan A
+  entries only when the previous bar's close is above its N-bar moving
+  average. The average uses closes strictly before the current bar (the
+  previous bar's close included), so there is no look-ahead. Before N
+  prior closes exist the filter blocks Plan A (warm-up). Plan B is never
+  filtered — a dip-buy is counter-trend by design.
 
 Returns a dict with trades, equity curve, and summary stats
 (total return, win rate, max drawdown, number of trades).
@@ -31,10 +37,17 @@ def _check_bar(bar):
 
 
 def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
-             max_notional_usd=500.0, fee_bps=0.0):
+             max_notional_usd=500.0, fee_bps=0.0, trend_ma_window=None):
     """Run the strategy over ``bars`` (chronological daily OHLC dicts)."""
     if len(bars) < 2:
         raise ValueError("backtest needs at least 2 bars")
+    if trend_ma_window is not None:
+        if (not isinstance(trend_ma_window, int)
+                or isinstance(trend_ma_window, bool)
+                or trend_ma_window < 2):
+            raise ValueError(
+                f"trend_ma_window must be an int >= 2 or None, "
+                f"got {trend_ma_window!r}")
     for bar in bars:
         _check_bar(bar)
 
@@ -93,11 +106,26 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
                 _finish_position()
 
     prev_close = None
+    prior_closes = []  # closes of bars already processed (no look-ahead)
+    trend_blocked = 0
     for bar in bars:
         close = bar["close"]
+        # --- trend filter: MA over prior closes only, incl. prev_close ---
+        trend_ok = True
+        if trend_ma_window is not None:
+            if len(prior_closes) >= trend_ma_window:
+                window = prior_closes[-trend_ma_window:]
+                trend_ok = prev_close > sum(window) / len(window)
+            else:
+                trend_ok = False  # warm-up: not enough history to confirm
         # --- entry check on the close (signal known at close) ---
         if strat.state == "FLAT":
-            sig = strat.evaluate(close, prev_close)
+            plan_a_setup = (prev_close is not None
+                            and prev_close > plan["plan_a_breakout"]
+                            and prev_close != strat.plan_a_close_used)
+            if plan_a_setup and not trend_ok:
+                trend_blocked += 1
+            sig = strat.evaluate(close, prev_close, trend_ok=trend_ok)
             if sig["action"] in ("ENTER_A", "ENTER_B"):
                 _open_position(close, sig["action"][-1])
             elif (not strat.plan_b_cancelled and prev_close is not None
@@ -105,7 +133,8 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
                     and bar["low"] <= plan["plan_b_zone_high"]):
                 # Price dipped into the zone intraday: enter at first touch
                 # (the top of the zone), the conservative entry price.
-                sig = strat.evaluate(plan["plan_b_zone_high"], prev_close)
+                sig = strat.evaluate(plan["plan_b_zone_high"], prev_close,
+                                     trend_ok=trend_ok)
                 if sig["action"] == "ENTER_B":
                     _open_position(plan["plan_b_zone_high"], "B")
                     # The bar's low printed after entry: same-bar stop check.
@@ -115,6 +144,7 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
             # --- exit check inside the bar: SL first (conservative) ---
             _exit_checks(bar)
         prev_close = close
+        prior_closes.append(close)
         equity = acct.equity(close)
         equity_curve.append({"date": bar["date"], "equity": equity})
         peak = max(peak, equity)
@@ -136,6 +166,8 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         "wins": wins,
         "win_rate_pct": round(100.0 * wins / len(round_trips), 1) if round_trips else 0.0,
         "max_drawdown_pct": round(max_dd * 100, 2),
+        "trend_ma_window": trend_ma_window,
+        "plan_a_blocked_by_trend": trend_blocked,
         "round_trip_pnl": round_trips,
         "trade_log": list(acct.trades),
         "equity_curve": equity_curve,
