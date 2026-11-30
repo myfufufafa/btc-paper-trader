@@ -31,7 +31,8 @@ python cli.py simulate --close 61214                 # evaluate one tick
 python cli.py backtest --csv data/btc_daily.csv      # backtest sample data
 python cli.py backtest --fetch --days 180            # backtest live Kraken data
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50   # MA-50 trend filter
-python cli.py self-test                              # 46 offline unit tests
+python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma 20  # + Plan B regime gate
+python cli.py self-test                              # 52 offline unit tests
 ```
 
 Custom plan (JSON, see `config.example.json`):
@@ -77,15 +78,52 @@ a dip-buy is counter-trend by design. Same data, same plan, same costs:
 drawdown, but the strategy still loses in this window — the remaining
 losses are dominated by unfiltered Plan B dip-buys in a downtrend. The
 filter helps; it does not fix. And MA-20 is *not* declared "best": picking
-a window from one 180-bar sample would be overfitting. Next step is a
-Plan B regime gate and/or per-regime level re-fit, tested on a second,
-out-of-sample window before any claim is made.
+a window from one 180-bar sample would be overfitting.
 
 Reproduce: `python cli.py backtest --csv data/btc_daily.csv --trend-ma 50`.
 
+## Regime gate for Plan B (v0.3.0) — tested out-of-sample, did NOT help
+
+`--plan-b-regime-ma N` gates Plan B dip-buys on the same rule: the
+previous close must be above its N-bar moving average, so dips are only
+bought while the wider trend is still up. Same no-look-ahead rule and
+warm-up behaviour as the Plan A filter; Plan A is never filtered by it.
+Blocked dip-buys are counted as `plan_b_blocked_by_regime`.
+
+**Out-of-sample protocol (decided before seeing results):** split the
+180 bars in half — in-sample 2026-06-02 → 2026-08-30 (90 bars) to pick
+the B window among MA-20 / MA-50, out-of-sample 2026-08-31 → 2026-11-28
+(90 bars) to judge it. MA-100 was excluded as a candidate: a 90-bar
+window cannot warm up a 100-bar average, so it would "win" trivially by
+blocking every dip-buy. The out-of-sample return is read off the
+full-run equity curve (`curve[179] / curve[89] − 1`), so the moving
+averages always use real history, never future data.
+
+| config | in-sample (90 bars) | out-of-sample (90 bars) | full 180 bars |
+|---|---|---|---|
+| baseline | −2.92% (6 trades) | −37.16% | $610.00 (−39.0%), 34 trades |
+| A-gate MA-50 only | **+3.77%** (6 trades) | **−22.29%** | $806.44 (−19.4%), 25 trades |
+| A50 + B-regime MA-20 | −0.85% (5 trades) | −23.03% | $763.16 (−23.7%), 22 trades |
+| A50 + B-regime MA-50 | −0.85% (5 trades) | — (same as MA-20) | $763.16 (−23.7%), 22 trades |
+| B-regime MA-50 alone | — | — | $612.92 (−38.7%), 32 trades |
+
+**Reading this honestly — the gate failed its own test.** In-sample it
+fired exactly once (1 dip-buy blocked), so the "pick" of MA-20 over
+MA-50 was noise: the two windows give identical results everywhere
+(the blocked dips sat below both averages). Out-of-sample the gate made
+things *slightly worse* (−23.03% vs −22.29% for A-gate only): the four
+dip-buys it blocked full-sample included at least one that would have
+won, and blocking B left the strategy flat to take other entries instead
+(Plan A blocked count rose 53 → 61). The gate stays as an **optional
+flag, not a default, and is not claimed as an improvement**. Next step
+is a different regime definition (e.g. distance below the MA, or MA
+slope, instead of a binary above/below) and/or per-regime level re-fit —
+again tested out-of-sample before any claim.
+
 Before using this for anything beyond learning:
 
-1. add a regime gate for Plan B as well, and
+1. try a different Plan B regime definition (distance below the MA, or
+   MA slope) — the binary above/below gate failed out-of-sample, and
 2. re-fit the levels per regime instead of hard-coding one set.
 
 The backtest is reproducible: `data/btc_daily.csv` is the exact Kraken
@@ -96,12 +134,20 @@ series used, and `python cli.py backtest --fetch --days 180` re-fetches it
 
 - **Business-logic hygiene.** The patterns come from real disclosed
   bug-bounty reports (see `elementalsouls/Claude-BugHunter`,
-  `hunt-business-logic` and `hunt-fintech-graphql`): never trust a
-  client-supplied amount, reject negative quantities, validate every
-  price before it becomes a trade; in money-movement code, watch
-  idempotency (no double-execute on retry) and decimal rounding. Applied
-  here: the strategy raises on invalid prices, the paper account
-  rejects impossible buys/sells, and the price feed rejects stale data.
+  `hunt-business-logic`, `hunt-fintech-graphql` and `hunt-race-condition`):
+  never trust a client-supplied amount, reject negative quantities,
+  validate every price before it becomes a trade; in money-movement
+  code, watch idempotency (no double-execute on retry) and decimal
+  rounding. Applied here: the strategy raises on invalid prices, the
+  paper account rejects impossible buys/sells, and the price feed
+  rejects stale data.
+- **Race conditions / TOCTOU.** `PaperAccount.buy`/`sell` are
+  check-then-act (verify cash/qty, then mutate) — the same shape as the
+  coupon double-redemption and faucet double-mint races in
+  `hunt-race-condition`. This code is deliberately **single-threaded**;
+  a live multi-threaded bot must serialize all account access behind
+  one lock (or use atomic compare-and-swap), or two concurrent orders
+  can both pass the cash check and overspend the account.
 - **No look-ahead.** Plan A uses the *previous* bar's close; Plan B uses
   the bar's low (first touch). Entries never use a price that was not
   known at the time.
@@ -112,7 +158,7 @@ series used, and `python cli.py backtest --fetch --days 180` re-fetches it
 ```
 btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py
 cli.py              backtest / quote / simulate / self-test
-tests/              46 unit tests (strategy, paper account, sizing, backtest, prices)
+tests/              52 unit tests (strategy, paper account, sizing, backtest, prices)
 data/btc_daily.csv  180 real Kraken daily bars (2026-06-02 → 2026-11-28)
 config.example.json example plan
 ```

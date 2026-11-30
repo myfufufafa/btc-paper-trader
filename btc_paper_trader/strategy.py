@@ -15,9 +15,12 @@ WAIT | ENTER_A | ENTER_B | PLAN_B_CANCELLED | SL_HIT | TP1 | TP2 | HOLD
 ``evaluate(..., trend_ok=False)`` blocks Plan A (breakout) entries while
 leaving Plan B (dip-buy) untouched: a breakout against the trend is a
 classic false breakout, so the caller (the backtester) may gate Plan A on
-e.g. price above its 50-day moving average. The gate is a *caller* decision
-— the state machine itself never computes a moving average, so it stays
-pure and testable.
+e.g. price above its 50-day moving average. ``evaluate(...,
+regime_ok=False)`` does the mirror image for Plan B: a dip-buy is only
+taken when the regime filter says the wider trend is still up, so the
+strategy stops catching falling knives in a downtrend. Both gates are
+*caller* decisions — the state machine itself never computes a moving
+average, so it stays pure and testable.
 
 Design note (business-logic hygiene): the strategy never trusts a price it
 did not validate — non-positive or non-finite prices raise ``ValueError``
@@ -84,13 +87,15 @@ class PlanStrategy:
         return {"action": f"ENTER_{plan_letter}", "price": price, "sl": self.sl,
                 "tp1": self.tp1, "tp2": self.tp2}
 
-    def evaluate(self, price, last_daily_close, trend_ok=True):
+    def evaluate(self, price, last_daily_close, trend_ok=True, regime_ok=True):
         """Evaluate one price tick against the last daily close.
 
         ``price`` must be a positive finite number; ``last_daily_close`` may
         be ``None`` when no daily close is known yet. ``trend_ok`` gates
         Plan A only: pass ``False`` to block breakout entries while the
         trend filter says no (e.g. close below its moving average).
+        ``regime_ok`` gates Plan B only: pass ``False`` to block dip-buy
+        entries while the regime filter says the wider trend is down.
         """
         if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
             raise ValueError(f"price must be a positive finite number, got {price!r}")
@@ -137,7 +142,8 @@ class PlanStrategy:
                 and trend_ok):
             return self._enter("A", price, last_daily_close)
         if (not self.plan_b_cancelled
-                and p["plan_b_zone_low"] <= price <= p["plan_b_zone_high"]):
+                and p["plan_b_zone_low"] <= price <= p["plan_b_zone_high"]
+                and regime_ok):
             return self._enter("B", price)
         return {"action": "WAIT", "price": price,
                 "daily_close": last_daily_close}

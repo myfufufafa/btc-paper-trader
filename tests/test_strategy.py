@@ -94,6 +94,30 @@ class TestPlanB(unittest.TestCase):
         self.assertEqual(st.evaluate(57800, 58000)["action"], "ENTER_B")
 
 
+class TestRegimeGate(unittest.TestCase):
+    def test_regime_gate_blocks_plan_b_only(self):
+        st = PlanStrategy(PLAN)
+        # Dip-buy blocked while the regime filter says down...
+        self.assertEqual(
+            st.evaluate(57800, 60000, regime_ok=False)["action"], "WAIT")
+        # ...but the breakout still fires.
+        self.assertEqual(
+            st.evaluate(63000, 63000, regime_ok=False)["action"], "ENTER_A")
+
+    def test_regime_gate_default_allows_plan_b(self):
+        st = PlanStrategy(PLAN)
+        self.assertEqual(st.evaluate(57800, 60000)["action"], "ENTER_B")
+
+    def test_both_gates_block_both_plans(self):
+        st = PlanStrategy(PLAN)
+        self.assertEqual(
+            st.evaluate(63000, 63000, trend_ok=False,
+                        regime_ok=False)["action"], "WAIT")
+        self.assertEqual(
+            st.evaluate(57800, 60000, trend_ok=False,
+                        regime_ok=False)["action"], "WAIT")
+
+
 class TestValidation(unittest.TestCase):
     def test_bad_price_rejected(self):
         st = PlanStrategy(PLAN)

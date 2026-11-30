@@ -161,6 +161,49 @@ class TestBacktest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"window={bad!r}"):
                 backtest(bars, PLAN, trend_ma_window=bad)
 
+    def test_regime_filter_blocks_plan_b_in_downtrend(self):
+        # Falling closes with a dip into the zone: without a regime
+        # filter Plan B fires; with MA-3 it never does (prev close is
+        # always below its own 3-bar average).
+        bars = [
+            bar("2026-11-01", 60000, 61000, 59500, 60000),
+            bar("2026-11-02", 59500, 60000, 57800, 59000),  # low in zone
+            bar("2026-11-03", 59000, 59500, 57800, 58500),  # low in zone
+            bar("2026-11-04", 58500, 59000, 57800, 58000),
+            bar("2026-11-05", 58000, 58500, 57500, 57800),
+        ]
+        res = backtest(bars, PLAN, plan_b_regime_ma_window=3)
+        self.assertEqual(res["trades"], 0)
+        self.assertGreater(res["plan_b_blocked_by_regime"], 0)
+        res_nofilter = backtest(bars, PLAN)
+        self.assertGreater(res_nofilter["trades"], 0)
+        self.assertEqual(res_nofilter["plan_b_blocked_by_regime"], 0)
+        self.assertIsNone(res_nofilter["plan_b_regime_ma_window"])
+
+    def test_regime_filter_never_blocks_plan_a(self):
+        # Rising closes above the breakout: Plan A fires even while the
+        # regime gate is warming up (fewer than N prior closes).
+        bars = [
+            bar("2026-11-01", 60000, 60500, 59500, 60000),
+            bar("2026-11-02", 61000, 61500, 60500, 61000),
+            bar("2026-11-03", 62000, 62500, 61500, 62000),
+            bar("2026-11-04", 63000, 63500, 62500, 63000),  # close > breakout
+            bar("2026-11-05", 64000, 64500, 63500, 64000),  # enter @ close
+            bar("2026-11-06", 68000, 68500, 67500, 68000),  # TP1 hit
+            bar("2026-11-07", 72500, 73000, 72000, 72500),  # TP2 hit
+        ]
+        res = backtest(bars, PLAN, plan_b_regime_ma_window=3)
+        self.assertEqual(res["trades"], 1)
+        self.assertEqual(res["wins"], 1)
+        self.assertEqual(res["plan_b_blocked_by_regime"], 0)
+
+    def test_invalid_regime_window_rejected(self):
+        bars = [bar("2026-11-01", 60000, 61000, 59500, 60000),
+                bar("2026-11-02", 60000, 61000, 59500, 60000)]
+        for bad in (0, 1, -5, "50", 2.5, True):
+            with self.assertRaises(ValueError, msg=f"window={bad!r}"):
+                backtest(bars, PLAN, plan_b_regime_ma_window=bad)
+
 
 if __name__ == "__main__":
     unittest.main()
