@@ -32,7 +32,8 @@ python cli.py backtest --csv data/btc_daily.csv      # backtest sample data
 python cli.py backtest --fetch --days 180            # backtest live Kraken data
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50   # MA-50 trend filter
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma 20  # + Plan B regime gate
-python cli.py self-test                              # 52 offline unit tests
+python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma 50 --plan-b-regime-mode slope  # slope gate (v0.4.0)
+python cli.py self-test                              # 58 offline unit tests
 ```
 
 Custom plan (JSON, see `config.example.json`):
@@ -122,19 +123,65 @@ again tested out-of-sample before any claim.
 
 Before using this for anything beyond learning:
 
-1. try a different Plan B regime definition (distance below the MA, or
-   MA slope) — the binary above/below gate failed out-of-sample, and
+1. ~~try a different Plan B regime definition (distance below the MA, or
+   MA slope)~~ — **done in v0.4.0, also failed (see below)**, and
 2. re-fit the levels per regime instead of hard-coding one set.
 
 The backtest is reproducible: `data/btc_daily.csv` is the exact Kraken
 series used, and `python cli.py backtest --fetch --days 180` re-fetches it
 (the last, still-forming candle may shift the final trade by a few cents).
 
+## Alternative regime definitions (v0.4.0) — also tested, also did NOT help
+
+The v0.3.0 binary gate (previous close above MA) failed, so the next
+step from the list above was tried: `--plan-b-regime-mode` selects how
+the MA is read, all from prior closes only (no look-ahead):
+
+- `binary` (default) — previous close above MA-N.
+- `slope` — the N-bar MA is not falling over the last
+  `--plan-b-regime-slope-bars` bars (default 10): MA now >= MA K bars ago.
+- `distance` — block only when the previous close sits more than
+  `--plan-b-regime-distance-pct` percent below MA-N (default 3.0), so
+  ordinary dips near the average are still taken.
+
+Same pre-registered protocol as v0.3.0 (90/90 split, window returns
+sliced from the full-run equity curve, win = beats the A50-only baseline
+on **both** windows). Reproduce with
+`python3 scripts/regime_protocol.py`:
+
+| config | in-sample (90 bars) | out-of-sample (90 bars) | full 180 bars |
+|---|---|---|---|
+| A50, no gate (baseline) | **+3.77%** | **−22.29%** | $806.44 (−19.4%), 25 trades, 3 wins |
+| A50 + slope MA-50/10 | −0.85% | −23.03% | $763.16 (−23.7%), 22 trades, 1 win |
+| A50 + distance MA-50/3% | −0.85% | −23.03% | $763.16 (−23.7%), 22 trades, 1 win |
+| A50 + binary MA-50 (v0.3.0) | −0.85% | −23.03% | $763.16 (−23.7%), 22 trades, 1 win |
+
+**Reading this honestly — the definition was not the problem.** All
+three definitions give *identical* results on this dataset: they block
+exactly the same 4 dip-buys (1 in-sample, 3 out-of-sample), and blocking
+them costs 2 of the strategy's 3 winners (25 → 22 trades, 3 → 1 wins).
+The definitions genuinely differ — on the raw closes they disagree on
+29 of 120 post-warm-up bars — but they coincide on every bar where a
+dip-buy setup actually occurred, so no redefinition of "downtrend" on
+this MA rescues the gate. The blocked dips bounced to TP1 often enough
+that skipping them hurts; the gate's premise (dip-buys in a downtrend
+are the losers) is wrong for this sample. All three modes stay as
+**optional flags, not defaults, none claimed as an improvement**. The
+remaining step is per-regime level re-fit — again tested out-of-sample
+before any claim.
+
+Note on method: a fresh backtest per window was tried first and
+discarded — restarting at $1,000 re-imposes the 50-bar MA warm-up, so
+the out-of-sample window trades only 3 times and the comparison is
+meaningless. The equity-curve slice (same as v0.3.0) is the protocol;
+`scripts/regime_protocol.py` documents it.
+
 ## Design notes
 
 - **Business-logic hygiene.** The patterns come from real disclosed
   bug-bounty reports (see `elementalsouls/Claude-BugHunter`,
-  `hunt-business-logic`, `hunt-fintech-graphql` and `hunt-race-condition`):
+  `hunt-business-logic`, `hunt-fintech-graphql`, `hunt-race-condition`
+  and `hunt-idor`):
   never trust a client-supplied amount, reject negative quantities,
   validate every price before it becomes a trade; in money-movement
   code, watch idempotency (no double-execute on retry) and decimal
@@ -148,6 +195,15 @@ series used, and `python cli.py backtest --fetch --days 180` re-fetches it
   a live multi-threaded bot must serialize all account access behind
   one lock (or use atomic compare-and-swap), or two concurrent orders
   can both pass the cash check and overspend the account.
+- **Authorization / IDOR.** From `hunt-idor` (26 disclosed reports):
+  every object lookup must be scoped to its owner — `findOne({_id,
+  userId: caller})`, never `findById(id)` on a client-supplied ID —
+  and the check must hold for *every* verb, not just GET. Applied here
+  as a design rule: this project is single-user by design, and any
+  future multi-user extension (shared paper accounts, per-user plans)
+  must scope account/position lookups to the authenticated owner and
+  test the cross-user replay (user B replays user A's IDs) before
+  shipping — an unscoped lookup is a one-line account takeover.
 - **No look-ahead.** Plan A uses the *previous* bar's close; Plan B uses
   the bar's low (first touch). Entries never use a price that was not
   known at the time.
@@ -158,7 +214,8 @@ series used, and `python cli.py backtest --fetch --days 180` re-fetches it
 ```
 btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py
 cli.py              backtest / quote / simulate / self-test
-tests/              52 unit tests (strategy, paper account, sizing, backtest, prices)
+tests/              58 unit tests (strategy, paper account, sizing, backtest, prices)
+scripts/            regime_protocol.py (pre-registered in/out-of-sample gate test)
 data/btc_daily.csv  180 real Kraken daily bars (2026-06-02 → 2026-11-28)
 config.example.json example plan
 ```

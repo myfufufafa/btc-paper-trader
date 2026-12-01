@@ -64,13 +64,17 @@ def cmd_backtest(args):
                       risk_usd=args.risk, max_notional_usd=args.max_notional,
                       fee_bps=args.fee_bps,
                       trend_ma_window=args.trend_ma or None,
-                      plan_b_regime_ma_window=args.plan_b_regime_ma or None)
+                      plan_b_regime_ma_window=args.plan_b_regime_ma or None,
+                      plan_b_regime_mode=args.plan_b_regime_mode,
+                      plan_b_regime_slope_bars=args.plan_b_regime_slope_bars,
+                      plan_b_regime_distance_pct=args.plan_b_regime_distance_pct)
     print(f"period:          {bars[0]['date']} .. {bars[-1]['date']}")
     if args.trend_ma:
         print(f"trend filter:    Plan A only above MA-{args.trend_ma} "
               f"({result['plan_a_blocked_by_trend']} Plan A entries blocked)")
     if args.plan_b_regime_ma:
-        print(f"regime filter:   Plan B only above MA-{args.plan_b_regime_ma} "
+        print(f"regime filter:   Plan B mode={result['plan_b_regime_mode']} "
+              f"MA-{args.plan_b_regime_ma} "
               f"({result['plan_b_blocked_by_regime']} Plan B entries blocked)")
     print(f"final equity:    ${result['final_equity']:,.2f} "
           f"(start ${args.balance:,.2f})")
@@ -136,6 +140,17 @@ def main():
     p.add_argument("--plan-b-regime-ma", type=int, default=0,
                    help="gate Plan B entries on the N-bar moving average "
                    "of prior closes (0 = disabled)")
+    p.add_argument("--plan-b-regime-mode", default="binary",
+                   choices=["binary", "slope", "distance"],
+                   help="how the regime MA is read: binary (close above MA), "
+                   "slope (MA not falling over --plan-b-regime-slope-bars bars), "
+                   "distance (block only when close is more than "
+                   "--plan-b-regime-distance-pct %% below MA)")
+    p.add_argument("--plan-b-regime-slope-bars", type=int, default=10,
+                   help="lookback for slope mode (default 10)")
+    p.add_argument("--plan-b-regime-distance-pct", type=float, default=3.0,
+                   help="%% below MA that counts as a deep downtrend in "
+                   "distance mode (default 3.0)")
     p.set_defaults(func=cmd_backtest)
 
     p = sub.add_parser("quote", help="print the live BTC/USD price")

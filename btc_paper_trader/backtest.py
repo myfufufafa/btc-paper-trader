@@ -22,7 +22,17 @@ Method (documented, so the result is reproducible and its limits are clear):
   moving average — dip-buys only in an uptrend regime, never while the
   wider trend is down. Same no-look-ahead rule and warm-up behaviour;
   Plan A is never filtered by it. Blocked dip-buys are counted in
-  ``plan_b_blocked_by_regime``.
+  ``plan_b_blocked_by_regime``. ``plan_b_regime_mode`` selects how the
+  MA is read (all from prior closes only):
+  ``"binary"`` (default) — previous close above MA-N;
+  ``"slope"`` — the N-bar MA is not falling over the last
+  ``plan_b_regime_slope_bars`` bars (MA now >= MA K bars ago);
+  ``"distance"`` — block only when the previous close sits more than
+  ``plan_b_regime_distance_pct`` percent *below* MA-N (a deep downtrend),
+  so ordinary dips near the average are still taken. Binary failed its
+  own out-of-sample test (v0.3.0), so the alternatives exist to be
+  tested the same honest way — none of them is a claimed improvement
+  until it beats the no-gate baseline in-sample AND out-of-sample.
 
 Returns a dict with trades, equity curve, and summary stats
 (total return, win rate, max drawdown, number of trades).
@@ -44,10 +54,27 @@ def _check_bar(bar):
 
 def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
              max_notional_usd=500.0, fee_bps=0.0, trend_ma_window=None,
-             plan_b_regime_ma_window=None):
+             plan_b_regime_ma_window=None, plan_b_regime_mode="binary",
+             plan_b_regime_slope_bars=10, plan_b_regime_distance_pct=3.0):
     """Run the strategy over ``bars`` (chronological daily OHLC dicts)."""
     if len(bars) < 2:
         raise ValueError("backtest needs at least 2 bars")
+    if plan_b_regime_mode not in ("binary", "slope", "distance"):
+        raise ValueError(
+            f"plan_b_regime_mode must be 'binary', 'slope' or 'distance', "
+            f"got {plan_b_regime_mode!r}")
+    if (not isinstance(plan_b_regime_slope_bars, int)
+            or isinstance(plan_b_regime_slope_bars, bool)
+            or plan_b_regime_slope_bars < 1):
+        raise ValueError(
+            f"plan_b_regime_slope_bars must be an int >= 1, "
+            f"got {plan_b_regime_slope_bars!r}")
+    if (not isinstance(plan_b_regime_distance_pct, (int, float))
+            or isinstance(plan_b_regime_distance_pct, bool)
+            or not 0 < plan_b_regime_distance_pct < 100):
+        raise ValueError(
+            f"plan_b_regime_distance_pct must be a number in (0, 100), "
+            f"got {plan_b_regime_distance_pct!r}")
     if trend_ma_window is not None:
         if (not isinstance(trend_ma_window, int)
                 or isinstance(trend_ma_window, bool)
@@ -133,14 +160,31 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
                 trend_ok = prev_close > sum(window) / len(window)
             else:
                 trend_ok = False  # warm-up: not enough history to confirm
-        # --- regime filter (Plan B only): same MA rule, own window ---
+        # --- regime filter (Plan B only): MA read per the chosen mode ---
         regime_ok = True
         if plan_b_regime_ma_window is not None:
-            if len(prior_closes) >= plan_b_regime_ma_window:
-                window = prior_closes[-plan_b_regime_ma_window:]
-                regime_ok = prev_close > sum(window) / len(window)
-            else:
-                regime_ok = False  # warm-up: dip-buys blocked until MA exists
+            n = plan_b_regime_ma_window
+            if plan_b_regime_mode == "binary":
+                if len(prior_closes) >= n:
+                    window = prior_closes[-n:]
+                    regime_ok = prev_close > sum(window) / len(window)
+                else:
+                    regime_ok = False  # warm-up: dip-buys blocked until MA exists
+            elif plan_b_regime_mode == "slope":
+                k = plan_b_regime_slope_bars
+                if len(prior_closes) >= n + k:
+                    ma_now = sum(prior_closes[-n:]) / n
+                    ma_then = sum(prior_closes[-n - k:-k]) / n
+                    regime_ok = ma_now >= ma_then
+                else:
+                    regime_ok = False  # warm-up: need N+K closes for a slope
+            else:  # "distance": block only a deep downtrend
+                if len(prior_closes) >= n:
+                    window = prior_closes[-n:]
+                    ma = sum(window) / len(window)
+                    regime_ok = prev_close >= ma * (1 - plan_b_regime_distance_pct / 100.0)
+                else:
+                    regime_ok = False  # warm-up: dip-buys blocked until MA exists
         # --- entry check on the close (signal known at close) ---
         if strat.state == "FLAT":
             plan_a_setup = (prev_close is not None
@@ -202,6 +246,9 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         "trend_ma_window": trend_ma_window,
         "plan_a_blocked_by_trend": trend_blocked,
         "plan_b_regime_ma_window": plan_b_regime_ma_window,
+        "plan_b_regime_mode": plan_b_regime_mode if plan_b_regime_ma_window else None,
+        "plan_b_regime_slope_bars": plan_b_regime_slope_bars if plan_b_regime_ma_window else None,
+        "plan_b_regime_distance_pct": plan_b_regime_distance_pct if plan_b_regime_ma_window else None,
         "plan_b_blocked_by_regime": regime_blocked,
         "round_trip_pnl": round_trips,
         "trade_log": list(acct.trades),

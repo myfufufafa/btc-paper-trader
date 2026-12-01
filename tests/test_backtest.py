@@ -204,6 +204,117 @@ class TestBacktest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"window={bad!r}"):
                 backtest(bars, PLAN, plan_b_regime_ma_window=bad)
 
+    def test_regime_slope_blocks_plan_b_when_ma_falling(self):
+        # Falling closes: MA-3 now (58500) < MA-3 two bars ago (59000),
+        # so slope mode blocks the dip-buy that binary... would also
+        # block here — the point is the slope rule itself fires.
+        bars = [
+            bar("2026-11-01", 60000, 61000, 59500, 60000),
+            bar("2026-11-02", 59500, 60000, 57800, 59000),  # low in zone
+            bar("2026-11-03", 59000, 59500, 57800, 58500),  # low in zone
+            bar("2026-11-04", 58500, 59000, 57800, 58000),
+            bar("2026-11-05", 58000, 58500, 57500, 57800),
+            bar("2026-11-06", 57800, 58000, 57500, 57600),
+        ]
+        res = backtest(bars, PLAN, plan_b_regime_ma_window=3,
+                       plan_b_regime_mode="slope", plan_b_regime_slope_bars=2)
+        self.assertEqual(res["trades"], 0)
+        self.assertGreater(res["plan_b_blocked_by_regime"], 0)
+        self.assertEqual(res["plan_b_regime_mode"], "slope")
+
+    def test_regime_slope_allows_plan_b_when_ma_rising(self):
+        # Rising closes, all above the Plan B cancel level: MA-3 now
+        # (58100) > MA-3 two bars ago (57900), so slope mode lets the
+        # dip-buy through; TP1 then TP2 complete the round trip.
+        bars = [
+            bar("2026-11-01", 58100, 58400, 58100, 58100),
+            bar("2026-11-02", 58200, 58500, 58200, 58200),
+            bar("2026-11-03", 58300, 58600, 58300, 58300),
+            bar("2026-11-04", 58400, 58700, 58400, 58400),
+            bar("2026-11-05", 58500, 58800, 58500, 58500),
+            # Dip into the zone intraday; prev close 58500 > zone top.
+            bar("2026-11-06", 58500, 58800, 57900, 58400),
+            bar("2026-11-07", 58400, 63000, 58300, 62500),  # TP1 hit
+            bar("2026-11-08", 62500, 65500, 62000, 65000),  # TP2 hit
+        ]
+        res = backtest(bars, PLAN, plan_b_regime_ma_window=3,
+                       plan_b_regime_mode="slope", plan_b_regime_slope_bars=2)
+        self.assertEqual(res["trades"], 1)
+        self.assertEqual(res["wins"], 1)
+        self.assertEqual(res["plan_b_blocked_by_regime"], 0)
+
+    def test_regime_distance_blocks_only_deep_downtrend(self):
+        # Ten closes just under the breakout, then a sharp drop: at the
+        # dip bar the prev close (60000) sits 3.2% below MA-10 (61975),
+        # deeper than the 3% threshold, so the dip-buy is blocked.
+        # (A short MA adapts too fast to hold the gap, so this test uses
+        # a 10-bar window; all closes stay below the breakout so Plan A
+        # never fires, and above the Plan B cancel level.)
+        bars = [
+            bar("2026-11-01", 62400, 62700, 62100, 62400),
+            bar("2026-11-02", 62350, 62650, 62050, 62350),
+            bar("2026-11-03", 62300, 62600, 62000, 62300),
+            bar("2026-11-04", 62250, 62550, 61950, 62250),
+            bar("2026-11-05", 62200, 62500, 61900, 62200),
+            bar("2026-11-06", 62150, 62450, 61850, 62150),
+            bar("2026-11-07", 62100, 62400, 61800, 62100),
+            bar("2026-11-08", 62050, 62350, 61750, 62050),
+            bar("2026-11-09", 62000, 62300, 61700, 62000),
+            bar("2026-11-10", 61950, 62250, 61650, 61950),
+            bar("2026-11-11", 61950, 62250, 59500, 60000),  # sharp drop
+            bar("2026-11-12", 60000, 60500, 57900, 59500),  # low in zone
+            bar("2026-11-13", 59500, 60000, 59000, 59800),
+        ]
+        res = backtest(bars, PLAN, plan_b_regime_ma_window=10,
+                       plan_b_regime_mode="distance",
+                       plan_b_regime_distance_pct=3.0)
+        self.assertEqual(res["trades"], 0)
+        self.assertGreater(res["plan_b_blocked_by_regime"], 0)
+        self.assertEqual(res["plan_b_regime_mode"], "distance")
+
+    def test_regime_distance_allows_shallow_dip(self):
+        # Gentle drift: prev close 61000 is only 0.8% below MA-3 (61500),
+        # inside the 3% band, so the dip-buy is taken.
+        bars = [
+            bar("2026-11-01", 62000, 62500, 61500, 62000),
+            bar("2026-11-02", 61500, 62000, 61000, 61500),
+            bar("2026-11-03", 61000, 61500, 60500, 61000),
+            bar("2026-11-04", 61000, 61500, 57900, 60500),  # low in zone
+            bar("2026-11-05", 60500, 63000, 60000, 62500),
+            bar("2026-11-06", 62500, 65500, 62000, 65000),
+        ]
+        res = backtest(bars, PLAN, plan_b_regime_ma_window=3,
+                       plan_b_regime_mode="distance",
+                       plan_b_regime_distance_pct=3.0)
+        self.assertEqual(res["trades"], 1)
+        self.assertEqual(res["plan_b_blocked_by_regime"], 0)
+
+    def test_invalid_regime_mode_params_rejected(self):
+        bars = [bar("2026-11-01", 60000, 61000, 59500, 60000),
+                bar("2026-11-02", 60000, 61000, 59500, 60000)]
+        for bad in ("BINARY", "ma", "", None, 3):
+            with self.assertRaises(ValueError, msg=f"mode={bad!r}"):
+                backtest(bars, PLAN, plan_b_regime_ma_window=3,
+                         plan_b_regime_mode=bad)
+        for bad in (0, -1, "10", 2.5, True):
+            with self.assertRaises(ValueError, msg=f"slope_bars={bad!r}"):
+                backtest(bars, PLAN, plan_b_regime_ma_window=3,
+                         plan_b_regime_mode="slope",
+                         plan_b_regime_slope_bars=bad)
+        for bad in (0, 100, -1, "3", True):
+            with self.assertRaises(ValueError, msg=f"distance_pct={bad!r}"):
+                backtest(bars, PLAN, plan_b_regime_ma_window=3,
+                         plan_b_regime_mode="distance",
+                         plan_b_regime_distance_pct=bad)
+
+    def test_regime_mode_defaults_to_binary(self):
+        bars = [bar("2026-11-01", 60000, 61000, 59500, 60000),
+                bar("2026-11-02", 60000, 61000, 59500, 60000)]
+        res = backtest(bars, PLAN, plan_b_regime_ma_window=3)
+        self.assertEqual(res["plan_b_regime_mode"], "binary")
+        res_nofilter = backtest(bars, PLAN)
+        self.assertIsNone(res_nofilter["plan_b_regime_mode"])
+
 
 if __name__ == "__main__":
     unittest.main()
