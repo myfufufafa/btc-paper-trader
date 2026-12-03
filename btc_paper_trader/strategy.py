@@ -26,6 +26,15 @@ Design note (business-logic hygiene): the strategy never trusts a price it
 did not validate — non-positive or non-finite prices raise ``ValueError``
 instead of silently producing a trade signal. A price feed that can be
 tampered with is a price feed that can drain an account.
+
+Design note (config hygiene, from the ``hunt-api-misconfig`` pattern):
+a plan is untrusted input until validated. ``validate_plan`` is an
+allowlist — a plan dict must contain exactly the ten known keys, no more
+and no fewer. This is the mass-assignment defence applied to config
+files: a stray ``{"role": "admin"}``-style field in a plan JSON must fail
+loudly instead of being silently ignored (or silently applied, which is
+worse). ``PlanStrategy`` copies the validated plan, so later mutation of
+the caller's dict cannot change a live strategy's levels.
 """
 
 import math
@@ -40,7 +49,18 @@ _REQUIRED_KEYS = (
 
 
 def validate_plan(plan):
-    """Raise ValueError if the plan dict is incomplete or inconsistent."""
+    """Raise ValueError if the plan dict is incomplete or inconsistent.
+
+    Allowlist: ``plan`` must be a dict with exactly the ten known keys.
+    Unknown keys are rejected (mass-assignment defence — see module
+    docstring), missing keys are rejected, and every value must be a
+    positive finite number satisfying the level orderings below.
+    """
+    if not isinstance(plan, dict):
+        raise ValueError(f"plan must be a dict, got {type(plan).__name__}")
+    unknown = [k for k in plan if k not in _REQUIRED_KEYS]
+    if unknown:
+        raise ValueError(f"plan has unknown keys: {unknown}")
     missing = [k for k in _REQUIRED_KEYS if k not in plan]
     if missing:
         raise ValueError(f"plan is missing keys: {missing}")
@@ -73,6 +93,25 @@ class PlanStrategy:
         # Daily close that already triggered Plan A: one Plan A entry per
         # daily candle, so a TP2/SL exit cannot re-enter on the same signal.
         self.plan_a_close_used = None
+
+    def use_plan(self, plan):
+        """Swap the active plan — only while FLAT.
+
+        A backtester with regime-dependent levels calls this when the
+        regime changes and no position is open. Swapping mid-position
+        would silently rewrite the open trade's SL/TP, so it raises
+        ``ValueError`` instead. The new plan is validated (allowlist +
+        level orderings) before it replaces the old one. The sticky
+        ``plan_b_cancelled`` flag survives a swap — a cancelled Plan B
+        stays cancelled for the rest of the run — but the cancel
+        threshold itself is always read from the currently active plan.
+        """
+        if self.state != FLAT:
+            raise ValueError(
+                f"cannot swap plans while {self.state}: SL/TP of the open "
+                "position belong to the entry plan")
+        validate_plan(plan)
+        self.plan = dict(plan)
 
     def _enter(self, plan_letter, price, daily_close=None):
         p = self.plan

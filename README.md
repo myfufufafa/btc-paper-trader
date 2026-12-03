@@ -33,7 +33,8 @@ python cli.py backtest --fetch --days 180            # backtest live Kraken data
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50   # MA-50 trend filter
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma 20  # + Plan B regime gate
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma 50 --plan-b-regime-mode slope  # slope gate (v0.4.0)
-python cli.py self-test                              # 58 offline unit tests
+python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-up plan-up.json --plan-down plan-down.json --regime-ma 20  # regime-fitted levels (v0.5.0)
+python cli.py self-test                              # 71 offline unit tests
 ```
 
 Custom plan (JSON, see `config.example.json`):
@@ -125,7 +126,9 @@ Before using this for anything beyond learning:
 
 1. ~~try a different Plan B regime definition (distance below the MA, or
    MA slope)~~ — **done in v0.4.0, also failed (see below)**, and
-2. re-fit the levels per regime instead of hard-coding one set.
+2. ~~re-fit the levels per regime instead of hard-coding one set~~ —
+   **done in v0.5.0 (see below): passed the letter of the test, failed
+   the mechanism check — not shipped as a default.**
 
 The backtest is reproducible: `data/btc_daily.csv` is the exact Kraken
 series used, and `python cli.py backtest --fetch --days 180` re-fetches it
@@ -176,12 +179,61 @@ the out-of-sample window trades only 3 times and the comparison is
 meaningless. The equity-curve slice (same as v0.3.0) is the protocol;
 `scripts/regime_protocol.py` documents it.
 
+## Regime-fitted levels (v0.5.0) — passed the test on paper, failed the mechanism check
+
+The last step from the v0.3.0 list: instead of one fixed set of levels,
+fit entry levels separately per regime. `--plan-up FILE --plan-down FILE
+--regime-ma N` gives each regime its own plan — the regime of a bar is
+its previous close versus the N-bar moving average of prior closes
+only, and the plan is swapped only while FLAT, so an open position
+always keeps its entry plan's SL/TP (`PlanStrategy.use_plan` refuses a
+swap mid-position). `backtest` also records `round_trip_spans`
+(entry/exit date + PnL per position) so window activity can be counted
+without re-running a backtest per window.
+
+Same pre-registered protocol as v0.3.0/v0.4.0 (90/90 split, window
+returns sliced from the full-run equity curve, win = beats the A50-only
+baseline on **both** windows). Regime MA-20, chosen before seeing
+results: a 50-bar warm-up would leave only 40 tradeable in-sample bars
+for a per-regime fit. Grid, deliberately coarse: Plan A breakout
+×{0.97, 1.00, 1.03}, Plan B zone shifted {−3%, 0%, +3%} (SL/TP fixed —
+only *entry* levels are re-fitted). Reproduce with
+`python3 scripts/refit_levels.py`:
+
+| config | in-sample (90 bars) | out-of-sample (90 bars) | full 180 bars |
+|---|---|---|---|
+| A50, fixed levels (baseline) | +3.77% | −22.29% | $806.44 (−19.4%), 25 trades, 3 wins |
+| A50 + fitted levels (up ×0.97/z+3%, down ×0.97/z+0%) | **+7.00%** | **−21.61%** | $838.72 (−16.1%), 26 trades, 4 wins |
+
+**The verdict by the pre-registered rule is IMPROVEMENT — and the
+mechanism check says not so fast.** The script's post-hoc ablation
+(added 2026-12-03, clearly labelled, it does not rewrite the verdict)
+shows the whole gain comes from exactly **one** extra trade: raising
+the uptrend dip zone +3% ($57,700–$58,000 → $59,431–$59,740) catches
+one more dip-buy on 2026-06-05 that wins +$32.28 by 2026-06-14. The
+breakout multiplier alone changes nothing; the downtrend zone shift
+alone makes both windows *worse*. And the out-of-sample "gain" is a
+denominator effect: **0 of 19 out-of-sample trades changed** — the
+same dollar losses divided by a larger split equity (the +$32 from
+June) also "improves" the percentage. There is no evidence the fitted
+levels trade better out-of-sample.
+
+So the fitted levels are **not shipped as a default** and are not
+claimed as a real improvement — the protocol's binary rule was met, but
+the effect is one in-sample trade and a base effect, not a better
+strategy. The feature itself (regime-dependent plans via the CLI) stays,
+because it is the tooling a real per-regime fit would need; the fitted
+numbers live only in `scripts/refit_levels.py` as a reproducible
+experiment. The strategy still loses heavily out-of-sample (−21.61%),
+and the next honest step is a different idea altogether, not another
+knob on these levels.
+
 ## Design notes
 
 - **Business-logic hygiene.** The patterns come from real disclosed
   bug-bounty reports (see `elementalsouls/Claude-BugHunter`,
-  `hunt-business-logic`, `hunt-fintech-graphql`, `hunt-race-condition`
-  and `hunt-idor`):
+  `hunt-business-logic`, `hunt-fintech-graphql`, `hunt-race-condition`,
+  `hunt-idor`, `hunt-llm-ai` and `hunt-api-misconfig`):
   never trust a client-supplied amount, reject negative quantities,
   validate every price before it becomes a trade; in money-movement
   code, watch idempotency (no double-execute on retry) and decimal
@@ -204,6 +256,18 @@ meaningless. The equity-curve slice (same as v0.3.0) is the protocol;
   must scope account/position lookups to the authenticated owner and
   test the cross-user replay (user B replays user A's IDs) before
   shipping — an unscoped lookup is a one-line account takeover.
+- **Config allowlist (mass assignment).** From `hunt-api-misconfig`:
+  never let untrusted input add fields the code did not expect — a
+  server that blindly applies `{"role": "admin"}` from a request body
+  hands out privilege escalation, and a config loader that silently
+  applies unknown keys hands out silent misconfiguration. Applied here:
+  `validate_plan` accepts exactly the ten known keys (unknown keys and
+  non-dict JSON are rejected loudly), `PlanStrategy` copies the
+  validated plan so later mutation of the caller's dict cannot change a
+  live strategy's levels, and `load_plan` fails fast on non-object JSON.
+  The same pattern — allowlist first, use second — is what stops
+  prototype-pollution-style merges (`dict.update(user_json)`) in
+  Python code.
 - **No look-ahead.** Plan A uses the *previous* bar's close; Plan B uses
   the bar's low (first touch). Entries never use a price that was not
   known at the time.
@@ -214,8 +278,8 @@ meaningless. The equity-curve slice (same as v0.3.0) is the protocol;
 ```
 btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py
 cli.py              backtest / quote / simulate / self-test
-tests/              58 unit tests (strategy, paper account, sizing, backtest, prices)
-scripts/            regime_protocol.py (pre-registered in/out-of-sample gate test)
+tests/              71 unit tests (strategy, paper account, sizing, backtest, prices, regime plans)
+scripts/            regime_protocol.py (pre-registered in/out-of-sample gate test), refit_levels.py (pre-registered per-regime level fit + mechanism check)
 data/btc_daily.csv  180 real Kraken daily bars (2026-06-02 → 2026-11-28)
 config.example.json example plan
 ```

@@ -34,8 +34,12 @@ DEFAULT_PLAN = {
 
 
 def load_plan(path):
+    """Load a plan JSON file and validate it (allowlist, see strategy)."""
     with open(path) as f:
         plan = json.load(f)
+    if not isinstance(plan, dict):
+        raise ValueError(f"plan file {path} must contain a JSON object, "
+                         f"got {type(plan).__name__}")
     return plan
 
 
@@ -53,6 +57,17 @@ def load_csv(path):
 
 def cmd_backtest(args):
     plan = load_plan(args.plan) if args.plan else DEFAULT_PLAN
+    plan_by_regime = None
+    regime_ma = None
+    if args.plan_up or args.plan_down:
+        if not (args.plan_up and args.plan_down and args.regime_ma):
+            raise ValueError("--plan-up and --plan-down require each other "
+                             "and --regime-ma")
+        plan_by_regime = {
+            "up": load_plan(args.plan_up),
+            "down": load_plan(args.plan_down),
+        }
+        regime_ma = args.regime_ma
     if args.fetch:
         bars = fetch_daily_ohlc(limit=args.days)
         print(f"fetched {len(bars)} daily bars from Kraken "
@@ -67,8 +82,12 @@ def cmd_backtest(args):
                       plan_b_regime_ma_window=args.plan_b_regime_ma or None,
                       plan_b_regime_mode=args.plan_b_regime_mode,
                       plan_b_regime_slope_bars=args.plan_b_regime_slope_bars,
-                      plan_b_regime_distance_pct=args.plan_b_regime_distance_pct)
+                      plan_b_regime_distance_pct=args.plan_b_regime_distance_pct,
+                      plan_by_regime=plan_by_regime,
+                      regime_ma_window=regime_ma)
     print(f"period:          {bars[0]['date']} .. {bars[-1]['date']}")
+    if plan_by_regime:
+        print(f"regime levels:   up/down plans, regime MA-{regime_ma}")
     if args.trend_ma:
         print(f"trend filter:    Plan A only above MA-{args.trend_ma} "
               f"({result['plan_a_blocked_by_trend']} Plan A entries blocked)")
@@ -126,6 +145,10 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("backtest", help="backtest the plan over daily bars")
+    # default=SUPPRESS: a --plan given before the subcommand (on the main
+    # parser) must survive — a plain default=None here would overwrite it.
+    p.add_argument("--plan", default=argparse.SUPPRESS,
+                   help="plan JSON file")
     p.add_argument("--csv", default="data/btc_daily.csv")
     p.add_argument("--fetch", action="store_true",
                    help="fetch daily bars from Kraken instead of CSV")
@@ -151,12 +174,23 @@ def main():
     p.add_argument("--plan-b-regime-distance-pct", type=float, default=3.0,
                    help="%% below MA that counts as a deep downtrend in "
                    "distance mode (default 3.0)")
+    p.add_argument("--plan-up", default=None,
+                   help="plan JSON for uptrend bars (with --plan-down + "
+                   "--regime-ma: regime-dependent entry levels)")
+    p.add_argument("--plan-down", default=None,
+                   help="plan JSON for downtrend bars (with --plan-up + "
+                   "--regime-ma)")
+    p.add_argument("--regime-ma", type=int, default=0,
+                   help="N-bar moving average of prior closes that defines "
+                   "the regime for --plan-up/--plan-down (0 = disabled)")
     p.set_defaults(func=cmd_backtest)
 
     p = sub.add_parser("quote", help="print the live BTC/USD price")
     p.set_defaults(func=cmd_quote)
 
     p = sub.add_parser("simulate", help="evaluate one price tick (paper)")
+    p.add_argument("--plan", default=argparse.SUPPRESS,
+                   help="plan JSON file")
     p.add_argument("--price", type=float, default=None,
                    help="price to evaluate (default: fetch live)")
     p.add_argument("--close", type=float, default=None,

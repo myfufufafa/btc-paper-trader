@@ -34,13 +34,32 @@ Method (documented, so the result is reproducible and its limits are clear):
   tested the same honest way — none of them is a claimed improvement
   until it beats the no-gate baseline in-sample AND out-of-sample.
 
+- Optional regime-dependent levels: pass ``plan_by_regime={"up": plan_up,
+  "down": plan_down}`` together with ``regime_ma_window=N`` to fit each
+  regime its own entry levels. The regime of a bar is the previous close
+  versus its N-bar moving average of prior closes only (no look-ahead);
+  before N prior closes exist the regime defaults to ``"up"`` (the
+  normal plan) — a pre-registered choice, documented here so it cannot
+  be quietly re-picked after seeing results. The plan is swapped only
+  while FLAT, so an open position always keeps its entry plan's SL/TP;
+  ``plan_b_cancelled`` is sticky across swaps, but the cancel threshold
+  is always read from the currently active plan. Combine with
+  ``trend_ma_window`` / ``plan_b_regime_ma_window`` as usual; the
+  regime-dependent plans are an alternative to the regime *gate*, not a
+  replacement for the trend filter. Whether fitted levels actually help
+  is decided by the pre-registered 90/90 protocol in
+  ``scripts/refit_levels.py`` — never by the full-sample return alone.
+- ``round_trip_spans`` in the result records each completed position's
+  entry/exit dates and PnL, so window activity (e.g. in-sample trades)
+  can be counted without re-running a backtest per window.
+
 Returns a dict with trades, equity curve, and summary stats
 (total return, win rate, max drawdown, number of trades).
 """
 
 from .paper import PaperAccount
 from .risk import qty_for_risk
-from .strategy import FLAT, PlanStrategy
+from .strategy import FLAT, PlanStrategy, validate_plan
 
 
 def _check_bar(bar):
@@ -55,10 +74,29 @@ def _check_bar(bar):
 def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
              max_notional_usd=500.0, fee_bps=0.0, trend_ma_window=None,
              plan_b_regime_ma_window=None, plan_b_regime_mode="binary",
-             plan_b_regime_slope_bars=10, plan_b_regime_distance_pct=3.0):
+             plan_b_regime_slope_bars=10, plan_b_regime_distance_pct=3.0,
+             plan_by_regime=None, regime_ma_window=None):
     """Run the strategy over ``bars`` (chronological daily OHLC dicts)."""
     if len(bars) < 2:
         raise ValueError("backtest needs at least 2 bars")
+    if plan_by_regime is not None:
+        if (not isinstance(plan_by_regime, dict)
+                or set(plan_by_regime) != {"up", "down"}):
+            raise ValueError(
+                "plan_by_regime must be a dict with exactly the keys "
+                f"'up' and 'down', got {plan_by_regime!r}")
+        for name in ("up", "down"):
+            validate_plan(plan_by_regime[name])
+        if regime_ma_window is None:
+            raise ValueError("plan_by_regime requires regime_ma_window")
+        if (not isinstance(regime_ma_window, int)
+                or isinstance(regime_ma_window, bool)
+                or regime_ma_window < 2):
+            raise ValueError(
+                f"regime_ma_window must be an int >= 2, "
+                f"got {regime_ma_window!r}")
+    elif regime_ma_window is not None:
+        raise ValueError("regime_ma_window requires plan_by_regime")
     if plan_b_regime_mode not in ("binary", "slope", "distance"):
         raise ValueError(
             f"plan_b_regime_mode must be 'binary', 'slope' or 'distance', "
@@ -98,13 +136,15 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
     peak = starting_balance
     max_dd = 0.0
     round_trips = []  # realised PnL per completed position
+    round_trip_spans = []  # {"entry_date", "exit_date", "pnl"} per position
     position_pnl = 0.0  # realised PnL of the currently open position
+    position_entry_date = None  # date of the currently open position
 
     def _fee(notional):
         return notional * fee_bps / 10000.0
 
-    def _open_position(price, plan_letter):
-        nonlocal position_pnl
+    def _open_position(price, plan_letter, date):
+        nonlocal position_pnl, position_entry_date
         position_pnl = 0.0
         qty = qty_for_risk(price, strat.sl, risk_usd, max_notional_usd)
         if qty <= 0:
@@ -112,6 +152,7 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
             # we never hold a "position" with no paper trade behind it.
             strat.state, strat.entry = FLAT, None
             return
+        position_entry_date = date
         acct.buy(qty, price)
         acct.cash -= _fee(qty * price)
 
@@ -125,10 +166,17 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         position_pnl += pnl
         return pnl
 
-    def _finish_position():
-        nonlocal position_pnl
-        round_trips.append(round(position_pnl, 2))
+    def _finish_position(exit_date):
+        nonlocal position_pnl, position_entry_date
+        pnl = round(position_pnl, 2)
+        round_trips.append(pnl)
+        round_trip_spans.append({
+            "entry_date": position_entry_date,
+            "exit_date": exit_date,
+            "pnl": pnl,
+        })
         position_pnl = 0.0
+        position_entry_date = None
 
     def _exit_checks(bar):
         """Apply the bar's range to an open position: SL first, then TP1/TP2."""
@@ -136,7 +184,7 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
             _close_fraction(1.0, strat.sl)
             strat.evaluate(strat.sl, prev_close)  # advance state to FLAT
             if acct.qty == 0:
-                _finish_position()
+                _finish_position(bar["date"])
         elif not strat.tp1_done and bar["high"] >= strat.tp1:
             _close_fraction(0.5, strat.tp1)
             strat.evaluate(strat.tp1, prev_close)  # TP1: SL -> breakeven
@@ -144,14 +192,31 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
             _close_fraction(1.0, strat.tp2)
             strat.evaluate(strat.tp2, prev_close)  # advance state to FLAT
             if acct.qty == 0:
-                _finish_position()
+                _finish_position(bar["date"])
 
     prev_close = None
     prior_closes = []  # closes of bars already processed (no look-ahead)
     trend_blocked = 0
     regime_blocked = 0
+    active_regime = None  # regime whose plan is currently active (FLAT only)
     for bar in bars:
         close = bar["close"]
+        # --- regime-dependent levels: pick the plan for this bar's regime.
+        # Regime is read from prior closes only (no look-ahead); before the
+        # MA exists the regime defaults to "up" (pre-registered, see module
+        # docstring). The swap happens only while FLAT, so an open
+        # position keeps its entry plan.
+        if plan_by_regime is not None:
+            n = regime_ma_window
+            if len(prior_closes) >= n and prev_close is not None:
+                window = prior_closes[-n:]
+                regime = "up" if prev_close > sum(window) / len(window) else "down"
+            else:
+                regime = "up"
+            if strat.state == FLAT and regime != active_regime:
+                strat.use_plan(plan_by_regime[regime])
+                active_regime = regime
+        cur_plan = strat.plan
         # --- trend filter: MA over prior closes only, incl. prev_close ---
         trend_ok = True
         if trend_ma_window is not None:
@@ -188,32 +253,32 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         # --- entry check on the close (signal known at close) ---
         if strat.state == "FLAT":
             plan_a_setup = (prev_close is not None
-                            and prev_close > plan["plan_a_breakout"]
+                            and prev_close > cur_plan["plan_a_breakout"]
                             and prev_close != strat.plan_a_close_used)
             if plan_a_setup and not trend_ok:
                 trend_blocked += 1
             plan_b_setup = (
                 not strat.plan_b_cancelled
-                and ((plan["plan_b_zone_low"] <= close
-                      <= plan["plan_b_zone_high"])
+                and ((cur_plan["plan_b_zone_low"] <= close
+                      <= cur_plan["plan_b_zone_high"])
                      or (prev_close is not None
-                         and prev_close > plan["plan_b_zone_high"]
-                         and bar["low"] <= plan["plan_b_zone_high"])))
+                         and prev_close > cur_plan["plan_b_zone_high"]
+                         and bar["low"] <= cur_plan["plan_b_zone_high"])))
             if plan_b_setup and not regime_ok:
                 regime_blocked += 1
             sig = strat.evaluate(close, prev_close, trend_ok=trend_ok,
                                  regime_ok=regime_ok)
             if sig["action"] in ("ENTER_A", "ENTER_B"):
-                _open_position(close, sig["action"][-1])
+                _open_position(close, sig["action"][-1], bar["date"])
             elif (not strat.plan_b_cancelled and prev_close is not None
-                    and prev_close > plan["plan_b_zone_high"]
-                    and bar["low"] <= plan["plan_b_zone_high"]):
+                    and prev_close > cur_plan["plan_b_zone_high"]
+                    and bar["low"] <= cur_plan["plan_b_zone_high"]):
                 # Price dipped into the zone intraday: enter at first touch
                 # (the top of the zone), the conservative entry price.
-                sig = strat.evaluate(plan["plan_b_zone_high"], prev_close,
+                sig = strat.evaluate(cur_plan["plan_b_zone_high"], prev_close,
                                      trend_ok=trend_ok, regime_ok=regime_ok)
                 if sig["action"] == "ENTER_B":
-                    _open_position(plan["plan_b_zone_high"], "B")
+                    _open_position(cur_plan["plan_b_zone_high"], "B", bar["date"])
                     # The bar's low printed after entry: same-bar stop check.
                     if acct.qty > 0 and bar["low"] <= strat.sl:
                         _exit_checks(bar)
@@ -230,7 +295,7 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
     # Close any open position at the last close for a fair final equity.
     if acct.qty:
         _close_fraction(1.0, bars[-1]["close"])
-        _finish_position()
+        _finish_position(bars[-1]["date"])
         equity_curve[-1]["equity"] = acct.equity(bars[-1]["close"])
 
     wins = sum(1 for p in round_trips if p > 0)
@@ -250,7 +315,10 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         "plan_b_regime_slope_bars": plan_b_regime_slope_bars if plan_b_regime_ma_window else None,
         "plan_b_regime_distance_pct": plan_b_regime_distance_pct if plan_b_regime_ma_window else None,
         "plan_b_blocked_by_regime": regime_blocked,
+        "plan_by_regime": plan_by_regime is not None,
+        "regime_ma_window": regime_ma_window,
         "round_trip_pnl": round_trips,
+        "round_trip_spans": round_trip_spans,
         "trade_log": list(acct.trades),
         "equity_curve": equity_curve,
     }
