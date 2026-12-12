@@ -34,7 +34,8 @@ python cli.py backtest --csv data/btc_daily.csv --trend-ma 50   # MA-50 trend fi
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma 20  # + Plan B regime gate
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma 50 --plan-b-regime-mode slope  # slope gate (v0.4.0)
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-up plan-up.json --plan-down plan-down.json --regime-ma 20  # regime-fitted levels (v0.5.0)
-python cli.py self-test                              # 71 offline unit tests
+python cli.py walk-forward --csv data/btc_daily.csv --fee-bps 5  # pre-flight + walk-forward folds (v0.6.0)
+python cli.py self-test                              # 91 offline unit tests
 ```
 
 Custom plan (JSON, see `config.example.json`):
@@ -228,6 +229,34 @@ experiment. The strategy still loses heavily out-of-sample (−21.61%),
 and the next honest step is a different idea altogether, not another
 knob on these levels.
 
+## Walk-forward + pre-flight (v0.6.0) — 0 of 3 folds positive
+
+A single full-sample number is easy to fool yourself with: the plan
+levels were chosen while looking at some window of history, so that
+window is in-sample by construction. `walk-forward` splits history
+into consecutive folds (train 90 bars, test the next 30, step 30 so
+test windows never overlap) and reports in-sample and out-of-sample
+side by side. The plan is **fixed** — nothing is re-fit per fold, so
+this is a consistency check across periods, not an optimiser. Before
+any fold runs, a pre-flight checklist validates the inputs (plan
+allowlist, bar count, strictly increasing unique dates, date gaps,
+OHLC consistency, whether fees are modelled at all); a `fail` stops
+the run, a `warn` stays attached to the number.
+
+On the bundled 180 bars, default plan, 5 bps fees:
+
+```
+fold 0: train 2026-06-02..2026-08-30 IS  -3.07% (6 trades)  | test 2026-08-31..2026-09-29 OOS -11.05% (10 trades)
+fold 1: train 2026-07-02..2026-09-29 IS -10.53% (15 trades) | test 2026-09-30..2026-10-29 OOS -12.79% (10 trades)
+fold 2: train 2026-08-01..2026-10-29 IS -25.09% (25 trades) | test 2026-10-30..2026-11-28 OOS  -8.77% (8 trades)
+summary: 0/3 folds positive out-of-sample, median OOS -11.05%, worst OOS -12.79%
+```
+
+No fold is positive in-sample or out — the fixed levels simply do
+not fit this market, in any sub-period. That is the honest answer
+the tooling exists to produce: read the median and the worst fold,
+not the best one. (Full output: `examples/walk-forward-sample.txt`.)
+
 ## Design notes
 
 - **Business-logic hygiene.** The patterns come from real disclosed
@@ -276,9 +305,9 @@ knob on these levels.
 ## Project layout
 
 ```
-btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py
-cli.py              backtest / quote / simulate / self-test
-tests/              71 unit tests (strategy, paper account, sizing, backtest, prices, regime plans)
+btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py  walkforward.py
+cli.py              backtest / walk-forward / quote / simulate / self-test
+tests/              91 unit tests (strategy, paper account, sizing, backtest, prices, regime plans, walk-forward)
 scripts/            regime_protocol.py (pre-registered in/out-of-sample gate test), refit_levels.py (pre-registered per-regime level fit + mechanism check)
 data/btc_daily.csv  180 real Kraken daily bars (2026-06-02 → 2026-11-28)
 config.example.json example plan

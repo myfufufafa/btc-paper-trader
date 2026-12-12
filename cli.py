@@ -23,6 +23,7 @@ from btc_paper_trader.paper import PaperAccount
 from btc_paper_trader.prices import fetch_daily_ohlc, fetch_price_checked
 from btc_paper_trader.risk import qty_for_risk
 from btc_paper_trader.strategy import PlanStrategy
+from btc_paper_trader.walkforward import preflight, walk_forward
 
 DEFAULT_PLAN = {
     "plan_a_breakout": 62550.0, "plan_a_sl": 58000.0,
@@ -105,6 +106,56 @@ def cmd_backtest(args):
     return 0
 
 
+def cmd_walk_forward(args):
+    plan = load_plan(args.plan) if args.plan else DEFAULT_PLAN
+    if args.fetch:
+        bars = fetch_daily_ohlc(limit=args.days)
+        print(f"fetched {len(bars)} daily bars from Kraken "
+              f"({bars[0]['date']} .. {bars[-1]['date']})")
+    else:
+        bars = load_csv(args.csv)
+        print(f"loaded {len(bars)} bars from {args.csv}")
+    findings = preflight(bars, plan, fee_bps=args.fee_bps)
+    print("pre-flight:")
+    for finding in findings:
+        print(f"  [{finding['status']:4}] {finding['check']}: "
+              f"{finding['detail']}")
+    if any(f["status"] == "fail" for f in findings):
+        print("pre-flight FAILED — fix the inputs before believing "
+              "any number below (none computed).")
+        return 1
+    result = walk_forward(bars, plan, train_bars=args.train,
+                          test_bars=args.test, step=args.step or None,
+                          starting_balance=args.balance,
+                          risk_usd=args.risk,
+                          max_notional_usd=args.max_notional,
+                          fee_bps=args.fee_bps,
+                          trend_ma_window=args.trend_ma or None)
+    print(f"\nwalk-forward: train {args.train} / test {args.test} bars, "
+          f"step {result['step']}, fixed plan (nothing re-fit)")
+    for fold in result["folds"]:
+        is_ = fold["in_sample"]
+        oos = fold["out_of_sample"]
+        print(f"  fold {fold['fold']}: train "
+              f"{fold['train_period'][0]}..{fold['train_period'][1]} "
+              f"IS {is_['total_return_pct']:+.2f}% ({is_['trades']} trades)"
+              f" | test {fold['test_period'][0]}.."
+              f"{fold['test_period'][1]} OOS "
+              f"{oos['total_return_pct']:+.2f}% ({oos['trades']} trades, "
+              f"max DD {oos['max_drawdown_pct']:.2f}%)")
+    summary = result["summary"]
+    print(f"\nsummary: {summary['positive_oos_folds']}/"
+          f"{summary['folds']} folds positive out-of-sample, "
+          f"median OOS {summary['median_oos_return_pct']:+.2f}%, "
+          f"worst OOS {summary['worst_oos_return_pct']:+.2f}%")
+    print(f"mean IS {summary['mean_is_return_pct']:+.2f}% vs mean OOS "
+          f"{summary['mean_oos_return_pct']:+.2f}% "
+          f"(degradation {summary['degradation_pct_points']:+.2f} pp), "
+          f"{summary['total_oos_trades']} OOS trades total")
+    print("read the median and the worst fold, not the best one.")
+    return 0
+
+
 def cmd_quote(args):
     price = fetch_price_checked()
     print(f"BTC/USD (Kraken): ${price:,.2f}")
@@ -184,6 +235,31 @@ def main():
                    help="N-bar moving average of prior closes that defines "
                    "the regime for --plan-up/--plan-down (0 = disabled)")
     p.set_defaults(func=cmd_backtest)
+
+    p = sub.add_parser("walk-forward",
+                       help="pre-flight checks + fixed-plan walk-forward "
+                       "evaluation over train/test folds")
+    p.add_argument("--plan", default=argparse.SUPPRESS,
+                   help="plan JSON file")
+    p.add_argument("--csv", default="data/btc_daily.csv")
+    p.add_argument("--fetch", action="store_true",
+                   help="fetch daily bars from Kraken instead of CSV")
+    p.add_argument("--days", type=int, default=365)
+    p.add_argument("--train", type=int, default=90,
+                   help="train window in bars (default 90)")
+    p.add_argument("--test", type=int, default=30,
+                   help="test window in bars (default 30)")
+    p.add_argument("--step", type=int, default=0,
+                   help="bars to advance between folds "
+                   "(0 = test length, test windows never overlap)")
+    p.add_argument("--balance", type=float, default=1000.0)
+    p.add_argument("--risk", type=float, default=50.0)
+    p.add_argument("--max-notional", type=float, default=500.0)
+    p.add_argument("--fee-bps", type=float, default=0.0)
+    p.add_argument("--trend-ma", type=int, default=0,
+                   help="gate Plan A entries on the N-bar moving average "
+                   "of prior closes (0 = disabled)")
+    p.set_defaults(func=cmd_walk_forward)
 
     p = sub.add_parser("quote", help="print the live BTC/USD price")
     p.set_defaults(func=cmd_quote)

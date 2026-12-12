@@ -1,0 +1,17 @@
+loaded 180 bars from data/btc_daily.csv
+pre-flight:
+  [pass] plan: plan passes the allowlist validation
+  [pass] bar_count: 180 bars
+  [pass] dates: 2026-06-02 .. 2026-11-28, strictly increasing
+  [pass] date_gaps: no gap longer than 3 days
+  [pass] ohlc: every bar has consistent OHLC values
+  [pass] fees: fees modelled at 5.0 bps per side
+
+walk-forward: train 90 / test 30 bars, step 30, fixed plan (nothing re-fit)
+  fold 0: train 2026-06-02..2026-08-30 IS -3.07% (6 trades) | test 2026-08-31..2026-09-29 OOS -11.05% (10 trades, max DD 11.04%)
+  fold 1: train 2026-07-02..2026-09-29 IS -10.53% (15 trades) | test 2026-09-30..2026-10-29 OOS -12.79% (10 trades, max DD 12.78%)
+  fold 2: train 2026-08-01..2026-10-29 IS -25.09% (25 trades) | test 2026-10-30..2026-11-28 OOS -8.77% (8 trades, max DD 10.43%)
+
+summary: 0/3 folds positive out-of-sample, median OOS -11.05%, worst OOS -12.79%
+mean IS -12.90% vs mean OOS -10.87% (degradation -2.03 pp), 28 OOS trades total
+read the median and the worst fold, not the best one.

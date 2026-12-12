@@ -9,14 +9,18 @@ from .paper import PaperAccount
 from .prices import fetch_daily_ohlc, fetch_price_checked
 from .risk import qty_for_risk
 from .strategy import PlanStrategy
+from .walkforward import preflight, split_folds, walk_forward
 
 __all__ = [
     "PlanStrategy",
     "PaperAccount",
     "qty_for_risk",
     "backtest",
+    "preflight",
+    "split_folds",
+    "walk_forward",
     "fetch_daily_ohlc",
     "fetch_price_checked",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.6.0"
