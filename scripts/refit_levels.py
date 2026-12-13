@@ -50,6 +50,11 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from btc_paper_trader.backtest import backtest
+from btc_paper_trader.luck import (
+    equity_returns,
+    grid_luck_summary,
+    sharpe_ratio,
+)
 
 BASE_PLAN = {
     "plan_a_breakout": 62550.0, "plan_a_sl": 58000.0,
@@ -136,10 +141,16 @@ def main():
         r = backtest(bars, BASE_PLAN, trend_ma_window=TREND_MA,
                      plan_by_regime=plans, regime_ma_window=REGIME_MA)
         is_ret, oos_ret = window_returns(r)
+        # Per-period (daily) Sharpe of the in-sample equity curve,
+        # starting equity included so there are 90 returns for the
+        # 90 in-sample bars. Feeds the multiple-testing check below.
+        is_equities = [1000.0] + [c["equity"]
+                                  for c in r["equity_curve"][:SPLIT_BAR + 1]]
         combos.append({
             "up": (up_b, up_z), "down": (down_b, down_z),
             "is": is_ret, "oos": oos_ret, "full": r["total_return_pct"],
             "trades": r["trades"], "is_trades": is_trades(r),
+            "is_sharpe": sharpe_ratio(equity_returns(is_equities)),
         })
     combos.sort(key=lambda c: c["is"], reverse=True)
 
@@ -194,6 +205,30 @@ def main():
         print("  -> the OOS percentage gain is a base effect: identical "
               "OOS trades, larger split equity from the in-sample gain. "
               "Not evidence the fitted levels trade better out-of-sample.")
+
+    # Multiple-testing check (post-hoc, 2026-12-13, NOT part of the
+    # pre-registered verdict): the selected combo is the best of 81
+    # in-sample trials, so ask how good the luckiest worthless combo
+    # would be expected to look. Combos share the same bars and are
+    # correlated, so the effective trial count is below 81 and this
+    # hurdle is conservative — the safe direction for a luck check.
+    luck = grid_luck_summary([c["is_sharpe"] for c in combos],
+                             best["is_sharpe"], n_obs=SPLIT_BAR + 1)
+    print(f"\nmultiple-testing check (post-hoc, 2026-12-13): "
+          f"best of {luck['trials']} in-sample trials")
+    print(f"  P(>=1 false win at alpha {luck['alpha']}): "
+          f"{luck['prob_at_least_one_false_win']:.1%}; expected fake "
+          f"winners {luck['expected_false_wins']:.2f}; Bonferroni "
+          f"per-test alpha {luck['bonferroni_alpha']:.6f}")
+    print(f"  selected combo daily Sharpe {luck['best_sharpe']:.4f} "
+          f"vs luck hurdle SR0 {luck['expected_max_sharpe']:.4f} "
+          f"(sr_std across grid {luck['sr_std']:.4f})")
+    print(f"  deflated Sharpe ratio: "
+          f"{luck['deflated_sharpe_ratio']:.3f} "
+          f"({'beats' if luck['beats_luck_hurdle'] else 'does NOT beat'}"
+          f" the 0.95 hurdle) — the in-sample win is "
+          f"{'unlikely to be' if luck['beats_luck_hurdle'] else 'consistent with'}"
+          f" selection luck over 81 correlated trials")
     return 0
 
 

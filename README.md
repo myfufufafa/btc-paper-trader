@@ -35,7 +35,8 @@ python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma 50 --plan-b-regime-mode slope  # slope gate (v0.4.0)
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-up plan-up.json --plan-down plan-down.json --regime-ma 20  # regime-fitted levels (v0.5.0)
 python cli.py walk-forward --csv data/btc_daily.csv --fee-bps 5  # pre-flight + walk-forward folds (v0.6.0)
-python cli.py self-test                              # 91 offline unit tests
+python cli.py luck-check --trials 81                 # multiple-testing check for a best-of-N pick (v0.7.0)
+python cli.py self-test                              # 122 offline unit tests
 ```
 
 Custom plan (JSON, see `config.example.json`):
@@ -257,6 +258,34 @@ not fit this market, in any sub-period. That is the honest answer
 the tooling exists to produce: read the median and the worst fold,
 not the best one. (Full output: `examples/walk-forward-sample.txt`.)
 
+## Multiple-testing / luck check (v0.7.0) — the refit win is luck-consistent
+
+Picking the best of N backtests is itself a test. At a 5% significance
+level, 20 worthless strategies already give a 64% chance that at least
+one *looks* like a winner; the 81-combo grid in
+`scripts/refit_levels.py` gives **98.4%**, with 4.05 fake winners
+expected. `luck-check` (module `btc_paper_trader/luck.py`, stdlib
+only) reports that false-win probability, the Bonferroni per-test
+threshold (`alpha / N`), and — given the winner's per-period Sharpe,
+the spread of Sharpe estimates across all trials, and the observation
+count — the **deflated Sharpe ratio**: the probability the observed
+Sharpe beats the Sharpe the luckiest of N unskilled trials is expected
+to display (Bailey & López de Prado's expected-maximum-Sharpe hurdle).
+
+Applied to the v0.5.0 refit grid as a labelled post-hoc check (it does
+not rewrite the pre-registered verdict): the selected combo's
+in-sample daily Sharpe is 0.1431 against a luck hurdle of 0.1257
+(grid Sharpe spread 0.0512, 90 observations), for a deflated Sharpe of
+**0.565 — nowhere near the 0.95 bar**. In other words, the in-sample
+"win" is consistent with selection luck over 81 trials, which is
+exactly what the mechanism check already suggested (one extra trade,
+0 of 19 out-of-sample trades changed). Two honest caveats: grid combos
+share the same bars and are correlated (the top 5 combos are literally
+identical in-sample), so the effective trial count is below 81 and the
+hurdle is conservative; and the correction is only as honest as the
+trial count — variations tried and quietly discarded still count.
+(Full output: `examples/luck-check-sample.txt`.)
+
 ## Design notes
 
 - **Business-logic hygiene.** The patterns come from real disclosed
@@ -305,10 +334,10 @@ not the best one. (Full output: `examples/walk-forward-sample.txt`.)
 ## Project layout
 
 ```
-btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py  walkforward.py
-cli.py              backtest / walk-forward / quote / simulate / self-test
-tests/              91 unit tests (strategy, paper account, sizing, backtest, prices, regime plans, walk-forward)
-scripts/            regime_protocol.py (pre-registered in/out-of-sample gate test), refit_levels.py (pre-registered per-regime level fit + mechanism check)
+btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py  walkforward.py  luck.py
+cli.py              backtest / walk-forward / luck-check / quote / simulate / self-test
+tests/              122 unit tests (strategy, paper account, sizing, backtest, prices, regime plans, walk-forward, luck)
+scripts/            regime_protocol.py (pre-registered in/out-of-sample gate test), refit_levels.py (pre-registered per-regime level fit + mechanism + multiple-testing checks)
 data/btc_daily.csv  180 real Kraken daily bars (2026-06-02 → 2026-11-28)
 config.example.json example plan
 ```

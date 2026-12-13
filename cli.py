@@ -19,6 +19,13 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from btc_paper_trader.backtest import backtest
+from btc_paper_trader.luck import (
+    bonferroni_alpha,
+    deflated_sharpe_ratio,
+    expected_false_wins,
+    expected_max_sharpe,
+    prob_at_least_one_false_win,
+)
 from btc_paper_trader.paper import PaperAccount
 from btc_paper_trader.prices import fetch_daily_ohlc, fetch_price_checked
 from btc_paper_trader.risk import qty_for_risk
@@ -156,6 +163,36 @@ def cmd_walk_forward(args):
     return 0
 
 
+def cmd_luck_check(args):
+    """How much of a best-of-N backtest could be selection luck?"""
+    dsr_inputs = (args.sharpe, args.sr_std, args.obs)
+    if any(v is not None for v in dsr_inputs) and not all(
+            v is not None for v in dsr_inputs):
+        raise ValueError("--sharpe, --sr-std and --obs go together "
+                         "(all three, or none)")
+    n, alpha = args.trials, args.alpha
+    print(f"trials tried:    {n} (alpha {alpha})")
+    print(f"P(>=1 false win): "
+          f"{prob_at_least_one_false_win(n, alpha):.1%} "
+          f"if every trial were worthless")
+    print(f"expected fake winners: {expected_false_wins(n, alpha):.2f}")
+    print(f"Bonferroni per-test alpha: {bonferroni_alpha(alpha, n):.6f}")
+    if args.sharpe is not None:
+        sr0 = expected_max_sharpe(n, args.sr_std)
+        dsr = deflated_sharpe_ratio(args.sharpe, n, args.sr_std,
+                                    args.obs)
+        print(f"observed Sharpe (per period): {args.sharpe:.4f} "
+              f"over {args.obs} observations")
+        print(f"luck hurdle SR0 (expected max of {n} unskilled "
+              f"trials, sr_std {args.sr_std}): {sr0:.4f}")
+        print(f"deflated Sharpe ratio: {dsr:.3f} "
+              f"({'beats' if dsr >= 0.95 else 'does NOT beat'} "
+              f"the 0.95 luck hurdle)")
+        print("note: correlated trials make this conservative; "
+              "uncounted trials make it optimistic. Count honestly.")
+    return 0
+
+
 def cmd_quote(args):
     price = fetch_price_checked()
     print(f"BTC/USD (Kraken): ${price:,.2f}")
@@ -260,6 +297,23 @@ def main():
                    help="gate Plan A entries on the N-bar moving average "
                    "of prior closes (0 = disabled)")
     p.set_defaults(func=cmd_walk_forward)
+
+    p = sub.add_parser("luck-check",
+                       help="multiple-testing check: how much of a "
+                       "best-of-N backtest could be selection luck?")
+    p.add_argument("--trials", type=int, required=True,
+                   help="how many variations were tried in total "
+                   "(including discarded ones)")
+    p.add_argument("--alpha", type=float, default=0.05,
+                   help="significance level per test (default 0.05)")
+    p.add_argument("--sharpe", type=float, default=None,
+                   help="observed per-period Sharpe of the winner "
+                   "(with --sr-std and --obs: deflated Sharpe)")
+    p.add_argument("--sr-std", type=float, default=None,
+                   help="stdev of Sharpe estimates across all trials")
+    p.add_argument("--obs", type=int, default=None,
+                   help="return observations behind the Sharpe")
+    p.set_defaults(func=cmd_luck_check)
 
     p = sub.add_parser("quote", help="print the live BTC/USD price")
     p.set_defaults(func=cmd_quote)

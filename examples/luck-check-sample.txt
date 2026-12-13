@@ -1,0 +1,12 @@
+$ python cli.py luck-check --trials 81
+trials tried:    81 (alpha 0.05)
+P(>=1 false win): 98.4% if every trial were worthless
+expected fake winners: 4.05
+Bonferroni per-test alpha: 0.000617
+
+$ python3 scripts/refit_levels.py  # tail: multiple-testing check
+
+multiple-testing check (post-hoc, 2026-12-13): best of 81 in-sample trials
+  P(>=1 false win at alpha 0.05): 98.4%; expected fake winners 4.05; Bonferroni per-test alpha 0.000617
+  selected combo daily Sharpe 0.1431 vs luck hurdle SR0 0.1257 (sr_std across grid 0.0512)
+  deflated Sharpe ratio: 0.565 (does NOT beat the 0.95 hurdle) — the in-sample win is consistent with selection luck over 81 correlated trials
