@@ -1,0 +1,22 @@
+loaded 180 bars from data/btc_daily.csv
+period:          2026-06-02 .. 2026-11-28
+grid declared up front; every cell reported (triggers unchanged, only fills/fees move):
+ fee bps  slip bps    final $    return  trades   max DD
+       0         0     610.00   -39.00%      34   41.63%
+       0         5     603.59   -39.64%      34   42.20%
+       0        10     604.81   -39.52%      34   42.02%
+       0        25     585.82   -41.42%      34   43.71%
+       5         0     603.59   -39.64%      34   42.20%
+       5         5     597.18   -40.28%      34   42.77%
+       5        10     598.48   -40.15%      34   42.58%
+       5        25     579.48   -42.05%      34   44.28%
+      10         0     597.18   -40.28%      34   42.77%
+      10         5     590.77   -40.92%      34   43.34%
+      10        10     592.15   -40.79%      34   43.15%
+      10        25     573.15   -42.69%      34   44.84%
+      25         0     577.95   -42.20%      34   44.49%
+      25         5     571.54   -42.85%      34   45.06%
+      25        10     573.15   -42.69%      34   44.84%
+      25        25     554.16   -44.58%      34   46.54%
+baseline (cheapest cell): -39.00% | worst cell: -44.58% (fee 25 / slip 25 bps) | degradation 5.58 pp
+verdict: loses even at the cheapest cost assumption — costs are not the problem, the strategy/window is.

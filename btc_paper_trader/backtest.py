@@ -11,6 +11,12 @@ Method (documented, so the result is reproducible and its limits are clear):
   performance.
 - Entries use the bar's close (the price at which the signal is known).
 - No fees are charged by default; pass ``fee_bps`` to model them.
+  ``slippage_bps`` models adverse fill slippage: buys fill that many
+  bps *above* the signal price, sells that many bps *below* it.
+  Triggers (entry signals, SL/TP levels) are unchanged — only fill
+  prices move, so slippage can only hurt, never help. Position sizing
+  uses the slipped entry price, so risk distance is measured from the
+  price actually paid. The forced final close is slipped too.
 - Optional trend filter: pass ``trend_ma_window=N`` to allow Plan A
   entries only when the previous bar's close is above its N-bar moving
   average. The average uses closes strictly before the current bar (the
@@ -57,6 +63,8 @@ Returns a dict with trades, equity curve, and summary stats
 (total return, win rate, max drawdown, number of trades).
 """
 
+import math
+
 from .paper import PaperAccount
 from .risk import qty_for_risk
 from .strategy import FLAT, PlanStrategy, validate_plan
@@ -72,13 +80,22 @@ def _check_bar(bar):
 
 
 def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
-             max_notional_usd=500.0, fee_bps=0.0, trend_ma_window=None,
+             max_notional_usd=500.0, fee_bps=0.0, slippage_bps=0.0,
+             trend_ma_window=None,
              plan_b_regime_ma_window=None, plan_b_regime_mode="binary",
              plan_b_regime_slope_bars=10, plan_b_regime_distance_pct=3.0,
              plan_by_regime=None, regime_ma_window=None):
     """Run the strategy over ``bars`` (chronological daily OHLC dicts)."""
     if len(bars) < 2:
         raise ValueError("backtest needs at least 2 bars")
+    for name, value in (("fee_bps", fee_bps),
+                        ("slippage_bps", slippage_bps)):
+        if (isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not 0 <= value < 10000):
+            raise ValueError(
+                f"{name} must be a finite number in [0, 10000), "
+                f"got {value!r}")
     if plan_by_regime is not None:
         if (not isinstance(plan_by_regime, dict)
                 or set(plan_by_regime) != {"up", "down"}):
@@ -143,9 +160,15 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
     def _fee(notional):
         return notional * fee_bps / 10000.0
 
+    def _fill(price, side):
+        # Adverse-only slippage: buys pay up, sells receive less.
+        factor = slippage_bps / 10000.0
+        return price * (1 + factor) if side == "buy" else price * (1 - factor)
+
     def _open_position(price, plan_letter, date):
         nonlocal position_pnl, position_entry_date
         position_pnl = 0.0
+        price = _fill(price, "buy")
         qty = qty_for_risk(price, strat.sl, risk_usd, max_notional_usd)
         if qty <= 0:
             # Sizing failed (degenerate risk): unwind the strategy state so
@@ -161,6 +184,7 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         qty = round(acct.qty * fraction, 8)
         if qty <= 0:
             return 0.0
+        price = _fill(price, "sell")
         pnl = acct.sell(qty, price)
         acct.cash -= _fee(qty * price)
         position_pnl += pnl
@@ -297,6 +321,12 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         _close_fraction(1.0, bars[-1]["close"])
         _finish_position(bars[-1]["date"])
         equity_curve[-1]["equity"] = acct.equity(bars[-1]["close"])
+        # The forced close pays fee/slippage the mark-to-market curve
+        # had not: fold it into drawdown instead of hiding it.
+        peak = max(peak, equity_curve[-1]["equity"])
+        if peak:
+            max_dd = max(max_dd,
+                         (peak - equity_curve[-1]["equity"]) / peak)
 
     wins = sum(1 for p in round_trips if p > 0)
     total_return = (acct.equity(bars[-1]["close"]) - starting_balance) / starting_balance
@@ -308,6 +338,8 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         "wins": wins,
         "win_rate_pct": round(100.0 * wins / len(round_trips), 1) if round_trips else 0.0,
         "max_drawdown_pct": round(max_dd * 100, 2),
+        "fee_bps": fee_bps,
+        "slippage_bps": slippage_bps,
         "trend_ma_window": trend_ma_window,
         "plan_a_blocked_by_trend": trend_blocked,
         "plan_b_regime_ma_window": plan_b_regime_ma_window,

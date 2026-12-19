@@ -29,6 +29,7 @@ from btc_paper_trader.luck import (
 from btc_paper_trader.paper import PaperAccount
 from btc_paper_trader.prices import fetch_daily_ohlc, fetch_price_checked
 from btc_paper_trader.risk import qty_for_risk
+from btc_paper_trader.stress import parse_bps_list, stress_grid
 from btc_paper_trader.strategy import PlanStrategy
 from btc_paper_trader.walkforward import preflight, walk_forward
 
@@ -86,6 +87,7 @@ def cmd_backtest(args):
     result = backtest(bars, plan, starting_balance=args.balance,
                       risk_usd=args.risk, max_notional_usd=args.max_notional,
                       fee_bps=args.fee_bps,
+                      slippage_bps=args.slippage_bps,
                       trend_ma_window=args.trend_ma or None,
                       plan_b_regime_ma_window=args.plan_b_regime_ma or None,
                       plan_b_regime_mode=args.plan_b_regime_mode,
@@ -193,6 +195,51 @@ def cmd_luck_check(args):
     return 0
 
 
+def cmd_stress(args):
+    """Fee x slippage grid: how fast does the result degrade with cost?"""
+    plan = load_plan(args.plan) if args.plan else DEFAULT_PLAN
+    if args.fetch:
+        bars = fetch_daily_ohlc(limit=args.days)
+        print(f"fetched {len(bars)} daily bars from Kraken "
+              f"({bars[0]['date']} .. {bars[-1]['date']})")
+    else:
+        bars = load_csv(args.csv)
+        print(f"loaded {len(bars)} bars from {args.csv}")
+    result = stress_grid(
+        bars, plan,
+        fees_bps=parse_bps_list(args.fees, "--fees"),
+        slippages_bps=parse_bps_list(args.slippages, "--slippages"),
+        starting_balance=args.balance, risk_usd=args.risk,
+        max_notional_usd=args.max_notional,
+        trend_ma_window=args.trend_ma or None)
+    print(f"period:          {bars[0]['date']} .. {bars[-1]['date']}")
+    print("grid declared up front; every cell reported "
+          "(triggers unchanged, only fills/fees move):")
+    print(f"{'fee bps':>8} {'slip bps':>9} {'final $':>10} "
+          f"{'return':>9} {'trades':>7} {'max DD':>8}")
+    for row in result["rows"]:
+        print(f"{row['fee_bps']:>8g} {row['slippage_bps']:>9g} "
+              f"{row['final_equity']:>10,.2f} "
+              f"{row['total_return_pct']:>+8.2f}% {row['trades']:>7} "
+              f"{row['max_drawdown_pct']:>7.2f}%")
+    base, worst = result["baseline"], result["worst"]
+    print(f"baseline (cheapest cell): {base['total_return_pct']:+.2f}% | "
+          f"worst cell: {worst['total_return_pct']:+.2f}% "
+          f"(fee {worst['fee_bps']:g} / slip {worst['slippage_bps']:g} bps) | "
+          f"degradation {result['degradation_pct_points']:.2f} pp")
+    if base["total_return_pct"] <= 0:
+        print("verdict: loses even at the cheapest cost assumption — "
+              "costs are not the problem, the strategy/window is.")
+    elif worst["total_return_pct"] <= 0:
+        print("verdict: profitable only at low cost — the edge does "
+              "not survive realistic execution costs.")
+    else:
+        print("verdict: stays positive across the whole grid — "
+              "cost-robust on this window (not proof of edge: see "
+              "walk-forward + luck-check).")
+    return 0
+
+
 def cmd_quote(args):
     price = fetch_price_checked()
     print(f"BTC/USD (Kraken): ${price:,.2f}")
@@ -245,6 +292,9 @@ def main():
     p.add_argument("--risk", type=float, default=50.0)
     p.add_argument("--max-notional", type=float, default=500.0)
     p.add_argument("--fee-bps", type=float, default=0.0)
+    p.add_argument("--slippage-bps", type=float, default=0.0,
+                   help="adverse fill slippage in bps (buys pay up, "
+                   "sells receive less; triggers unchanged)")
     p.add_argument("--trend-ma", type=int, default=0,
                    help="gate Plan A entries on the N-bar moving average "
                    "of prior closes (0 = disabled)")
@@ -315,6 +365,28 @@ def main():
                    help="return observations behind the Sharpe")
     p.set_defaults(func=cmd_luck_check)
 
+    p = sub.add_parser("stress",
+                       help="execution-cost stress test: same backtest "
+                       "over a pre-declared fee x slippage grid")
+    p.add_argument("--plan", default=argparse.SUPPRESS,
+                   help="plan JSON file")
+    p.add_argument("--csv", default="data/btc_daily.csv")
+    p.add_argument("--fetch", action="store_true",
+                   help="fetch daily bars from Kraken instead of CSV")
+    p.add_argument("--days", type=int, default=180)
+    p.add_argument("--fees", default="0,5,10,25",
+                   help="comma list of fee bps values (default 0,5,10,25)")
+    p.add_argument("--slippages", default="0,5,10,25",
+                   help="comma list of slippage bps values "
+                   "(default 0,5,10,25)")
+    p.add_argument("--balance", type=float, default=1000.0)
+    p.add_argument("--risk", type=float, default=50.0)
+    p.add_argument("--max-notional", type=float, default=500.0)
+    p.add_argument("--trend-ma", type=int, default=0,
+                   help="gate Plan A entries on the N-bar moving average "
+                   "of prior closes (0 = disabled)")
+    p.set_defaults(func=cmd_stress)
+
     p = sub.add_parser("quote", help="print the live BTC/USD price")
     p.set_defaults(func=cmd_quote)
 
@@ -334,7 +406,11 @@ def main():
     p.set_defaults(func=cmd_self_test)
 
     args = ap.parse_args()
-    sys.exit(args.func(args))
+    try:
+        sys.exit(args.func(args))
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

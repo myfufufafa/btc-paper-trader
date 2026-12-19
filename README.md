@@ -36,7 +36,8 @@ python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-b-regime-ma
 python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-up plan-up.json --plan-down plan-down.json --regime-ma 20  # regime-fitted levels (v0.5.0)
 python cli.py walk-forward --csv data/btc_daily.csv --fee-bps 5  # pre-flight + walk-forward folds (v0.6.0)
 python cli.py luck-check --trials 81                 # multiple-testing check for a best-of-N pick (v0.7.0)
-python cli.py self-test                              # 122 offline unit tests
+python cli.py stress --csv data/btc_daily.csv         # fee x slippage cost stress grid (v0.8.0)
+python cli.py self-test                              # 135 offline unit tests
 ```
 
 Custom plan (JSON, see `config.example.json`):
@@ -286,6 +287,28 @@ hurdle is conservative; and the correction is only as honest as the
 trial count — variations tried and quietly discarded still count.
 (Full output: `examples/luck-check-sample.txt`.)
 
+## Execution-cost stress test (v0.8.0) — costs are not the problem
+
+A backtest that only survives at zero cost is an artefact of the cost
+assumption. `stress` re-runs the same backtest (same bars, plan and
+sizing) over a **pre-declared** fee × slippage grid (default
+0/5/10/25 bps each) and reports **every** cell, anchored to the
+cheapest cell as baseline — never to the best-looking one. Slippage is
+adverse-only (`--slippage-bps` on `backtest` too): buys fill above the
+signal price, sells below it, triggers unchanged, sizing measured from
+the slipped entry. The scope is fixed before the run and cannot shrink
+quietly: malformed grid lists (empty items, negatives, absurd values)
+are rejected, not dropped.
+
+On the sample window the verdict is blunt: **−39.00% even at zero cost,
+degrading to −44.58% at 25/25 bps** (5.58 pp of cost drag over 34
+trades). Costs make a losing strategy worse; they are not why it
+loses. One honest wrinkle: the table is not perfectly monotonic
+(5 bps slippage prints slightly worse than 10 bps at the same fee)
+because position size is floored to the exchange step — a worse fill
+can round to a smaller position. That is reported as-is, not smoothed.
+(Full output: `examples/stress-sample.txt`.)
+
 ## Design notes
 
 - **Business-logic hygiene.** The patterns come from real disclosed
@@ -334,9 +357,9 @@ trial count — variations tried and quietly discarded still count.
 ## Project layout
 
 ```
-btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py  walkforward.py  luck.py
-cli.py              backtest / walk-forward / luck-check / quote / simulate / self-test
-tests/              122 unit tests (strategy, paper account, sizing, backtest, prices, regime plans, walk-forward, luck)
+btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py  walkforward.py  luck.py  stress.py
+cli.py              backtest / walk-forward / luck-check / stress / quote / simulate / self-test
+tests/              135 unit tests (strategy, paper account, sizing, backtest, prices, regime plans, walk-forward, luck, stress)
 scripts/            regime_protocol.py (pre-registered in/out-of-sample gate test), refit_levels.py (pre-registered per-regime level fit + mechanism + multiple-testing checks)
 data/btc_daily.csv  180 real Kraken daily bars (2026-06-02 → 2026-11-28)
 config.example.json example plan
