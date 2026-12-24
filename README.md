@@ -37,7 +37,7 @@ python cli.py backtest --csv data/btc_daily.csv --trend-ma 50 --plan-up plan-up.
 python cli.py walk-forward --csv data/btc_daily.csv --fee-bps 5  # pre-flight + walk-forward folds (v0.6.0)
 python cli.py luck-check --trials 81                 # multiple-testing check for a best-of-N pick (v0.7.0)
 python cli.py stress --csv data/btc_daily.csv         # fee x slippage cost stress grid (v0.8.0)
-python cli.py self-test                              # 135 offline unit tests
+python cli.py self-test                              # 143 offline unit tests
 ```
 
 Custom plan (JSON, see `config.example.json`):
@@ -309,6 +309,31 @@ because position size is floored to the exchange step — a worse fill
 can round to a smaller position. That is reported as-is, not smoothed.
 (Full output: `examples/stress-sample.txt`.)
 
+## Benchmark + risk-adjusted metrics (v0.9.0) — worse than doing nothing
+
+Every `backtest` run now also scores the **no-intervention baseline
+over the exact same bars**: buy-and-hold from the first close to the
+last, no fees. A return alone proves nothing; the baseline is what
+"the market was down" has to beat. On the sample window:
+
+```
+total return:    -39.00%
+buy-and-hold:    -9.80% ($66,669.70 -> $60,134.60, final $901.98)
+excess vs B&H:   -29.20 pp (does NOT beat benchmark)
+sharpe/sortino:  -5.835 / -6.472 (daily, annualised sqrt(365)); calmar -0.937
+expectancy:      $-11.47 per round trip; profit factor 0.14; exposure 77.8% of bars in market
+```
+
+**Reading this honestly:** the strategy did not merely lose in a down
+market — it lost **29.2 percentage points more than simply holding**,
+while sitting in the market 77.8% of bars. The fixed levels kept
+re-entering a downtrend; buy-and-hold took the same drawdown once and
+stopped. Sharpe/Sortino (daily equity returns, annualised sqrt(365)
+because crypto trades daily) and Calmar (return / max drawdown) are
+reported as `None`, never 0 or infinity, when the curve has no
+variance or no drawdown to measure. (Full output:
+`examples/benchmark-sample.txt`.)
+
 ## Design notes
 
 - **Business-logic hygiene.** The patterns come from real disclosed
@@ -357,9 +382,9 @@ can round to a smaller position. That is reported as-is, not smoothed.
 ## Project layout
 
 ```
-btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py  walkforward.py  luck.py  stress.py
+btc_paper_trader/   strategy.py  paper.py  risk.py  backtest.py  prices.py  walkforward.py  luck.py  stress.py  metrics.py
 cli.py              backtest / walk-forward / luck-check / stress / quote / simulate / self-test
-tests/              135 unit tests (strategy, paper account, sizing, backtest, prices, regime plans, walk-forward, luck, stress)
+tests/              143 unit tests (strategy, paper account, sizing, backtest, prices, regime plans, walk-forward, luck, stress, metrics)
 scripts/            regime_protocol.py (pre-registered in/out-of-sample gate test), refit_levels.py (pre-registered per-regime level fit + mechanism + multiple-testing checks)
 data/btc_daily.csv  180 real Kraken daily bars (2026-06-02 → 2026-11-28)
 config.example.json example plan

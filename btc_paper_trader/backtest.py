@@ -153,6 +153,7 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
     peak = starting_balance
     max_dd = 0.0
     round_trips = []  # realised PnL per completed position
+    bars_in_market = 0  # bars ending with an open position (exposure)
     round_trip_spans = []  # {"entry_date", "exit_date", "pnl"} per position
     position_pnl = 0.0  # realised PnL of the currently open position
     position_entry_date = None  # date of the currently open position
@@ -311,6 +312,8 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
             _exit_checks(bar)
         prev_close = close
         prior_closes.append(close)
+        if acct.qty > 0:
+            bars_in_market += 1
         equity = acct.equity(close)
         equity_curve.append({"date": bar["date"], "equity": equity})
         peak = max(peak, equity)
@@ -349,6 +352,8 @@ def backtest(bars, plan, starting_balance=1000.0, risk_usd=50.0,
         "plan_b_blocked_by_regime": regime_blocked,
         "plan_by_regime": plan_by_regime is not None,
         "regime_ma_window": regime_ma_window,
+        "bars_in_market": bars_in_market,
+        "exposure_pct": round(100.0 * bars_in_market / len(bars), 1),
         "round_trip_pnl": round_trips,
         "round_trip_spans": round_trip_spans,
         "trade_log": list(acct.trades),

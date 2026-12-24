@@ -19,6 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from btc_paper_trader.backtest import backtest
+from btc_paper_trader.metrics import performance_metrics
 from btc_paper_trader.luck import (
     bonferroni_alpha,
     deflated_sharpe_ratio,
@@ -112,6 +113,18 @@ def cmd_backtest(args):
           f"({result['wins']} wins, {result['win_rate_pct']}% win rate)")
     print(f"max drawdown:    {result['max_drawdown_pct']:.2f}%")
     print(f"round-trip PnL:  {[f'{p:+.2f}' for p in result['round_trip_pnl']]}")
+    m = performance_metrics(result, bars)
+    b = m["benchmark"]
+    print(f"buy-and-hold:    {b['return_pct']:+.2f}% "
+          f"(${b['first_close']:,.2f} -> ${b['last_close']:,.2f}, "
+          f"final ${b['final_equity']:,.2f})")
+    print(f"excess vs B&H:   {m['excess_return_pp']:+.2f} pp "
+          f"({'beats' if m['beats_benchmark'] else 'does NOT beat'} benchmark)")
+    print(f"sharpe/sortino:  {m['sharpe_annualised']} / {m['sortino_annualised']} "
+          f"(daily, annualised sqrt(365)); calmar {m['calmar']}")
+    print(f"expectancy:      ${m['expectancy_usd']} per round trip; "
+          f"profit factor {m['profit_factor']}; "
+          f"exposure {m['exposure_pct']}% of bars in market")
     return 0
 
 
